@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "1079304855134",
+    "firebase_url": "https://riderbeacon-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "riderbeacon",
+    "storage_bucket": "riderbeacon.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1079304855134:android:6c0fee30df3e5f2274decf",
+        "android_client_info": {
+          "package_name": "com.example.smart_kavach"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD1PgKOezog3tBN4YPI4dUgpUf3nf8hLIs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

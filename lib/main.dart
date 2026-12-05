@@ -1,6 +1,11 @@
 import 'dart:async';
 import 'gyro.dart';
+import 'pages/group_ride_page.dart';
+import 'services/ride_service.dart';
 import 'package:another_telephony/telephony.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'firebase_options.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
@@ -16,7 +21,20 @@ const kAccent = Color(0xFFFF6B2C);
 const kGood = Color(0xFF3DDC97);
 const kSos = Color(0xFFE5323B);
 
-void main() => runApp(const SmartKavachApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    if (FirebaseAuth.instance.currentUser == null) {
+      await FirebaseAuth.instance.signInAnonymously();
+    }
+  } catch (e) {
+    debugPrint('Firebase init/auth failed: $e');
+  }
+  runApp(const SmartKavachApp());
+}
 
 class SmartKavachApp extends StatelessWidget {
   const SmartKavachApp({super.key});
@@ -158,20 +176,31 @@ class _ShellState extends State<Shell> {
   final tracker = Tracker();
   final helmet = HelmetLink();
   final contacts = Contacts();
+  final rideService = RideService();
   int tab = 0;
 
   @override
   void initState() {
     super.initState();
     tracker.start();
+    tracker.addListener(_syncLocation);
     contacts.load();
+  }
+
+  void _syncLocation() {
+    final pos = tracker.pos;
+    if (pos != null) {
+      rideService.updateLocation(pos);
+    }
   }
 
   @override
   void dispose() {
+    tracker.removeListener(_syncLocation);
     tracker.dispose();
     helmet.dispose();
     contacts.dispose();
+    rideService.dispose();
     super.dispose();
   }
 
@@ -185,6 +214,13 @@ class _ShellState extends State<Shell> {
                 contacts: contacts,
                 openHelmet: () => setState(() => tab = 1)),
             HelmetPage(h: helmet),
+            ListenableBuilder(
+              listenable: tracker,
+              builder: (context, _) => GroupRidePage(
+                rideService: rideService,
+                currentPos: tracker.pos,
+              ),
+            ),
           ]),
         ),
         bottomNavigationBar: NavigationBar(
@@ -194,6 +230,7 @@ class _ShellState extends State<Shell> {
             NavigationDestination(icon: Icon(Icons.speed), label: 'Ride'),
             NavigationDestination(
                 icon: Icon(Icons.sports_motorsports), label: 'Helmet'),
+            NavigationDestination(icon: Icon(Icons.groups), label: 'Group'),
           ],
         ),
       );
