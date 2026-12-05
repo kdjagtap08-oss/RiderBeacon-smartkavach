@@ -21,113 +21,10 @@ class SimulationPanel extends StatefulWidget {
 
 class _SimulationPanelState extends State<SimulationPanel> {
   bool _isExpanded = false;
-  bool _isSimulating = false;
 
   double _sliderSpeed = 60.0;
   double _sliderAccelG = 1.0;
   double _sliderGyro = 0.0;
-
-  /// Simulates a severe motorcycle highway crash scenario.
-  /// Simulates a severe motorcycle highway crash scenario.
-  Future<void> _simulateHighwayCrash() async {
-    if (_isSimulating) return;
-    setState(() => _isSimulating = true);
-
-    final d = widget.detector;
-    d.reset();
-    d.isSimulationActive = true;
-
-    // 1. Cruising speed at 70 km/h
-    d.feedGpsSpeed(70.0, isSimulated: true);
-    d.feedHelmetGyro(10.0, 5.0, 10.0);
-    d.feedAccelerometer(0.0, 0.0, 9.81);
-    await Future.delayed(const Duration(milliseconds: 300));
-
-    // 2. Severe impact and violent helmet rotation
-    d.feedHelmetGyro(180.0, 160.0, 120.0); // ~269 deg/s
-    d.feedAccelerometer(20.0, 20.0, 32.0); // ~4.3g
-    await Future.delayed(const Duration(milliseconds: 300));
-
-    // 3. Speed drops to 0 km/h
-    d.feedGpsSpeed(0.0, isSimulated: true);
-
-    // 4. Wait for speed drop check window (2.1s)
-    await Future.delayed(const Duration(milliseconds: 2100));
-
-    // 5. Rider remains motionless during stillness window (3.1s)
-    d.feedHelmetGyro(1.0, 1.0, 1.0);
-    d.feedAccelerometer(0.0, 0.0, 9.81); // 1.0g
-    await Future.delayed(const Duration(milliseconds: 3100));
-
-    d.isSimulationActive = false;
-    if (mounted) {
-      setState(() => _isSimulating = false);
-    }
-  }
-
-  /// Simulates hitting a deep pothole or sharp speed bump at speed.
-  Future<void> _simulatePothole() async {
-    if (_isSimulating) return;
-    setState(() => _isSimulating = true);
-
-    final d = widget.detector;
-    d.isSimulationActive = true;
-
-    // Riding at 50 km/h
-    d.feedGpsSpeed(50.0, isSimulated: true);
-    d.feedHelmetGyro(2.0, 1.0, 2.0); // Minimal helmet rotation (3 deg/s)
-
-    // Vertical g-force spike: 35 m/s^2 (~3.57g)
-    d.feedAccelerometer(1.0, 1.0, 35.0);
-    await Future.delayed(const Duration(milliseconds: 400));
-
-    // Returns to normal riding
-    d.feedAccelerometer(0.0, 0.0, 9.81);
-    d.feedGpsSpeed(50.0, isSimulated: true);
-    d.isSimulationActive = false;
-    d.runMlInference();
-
-    if (mounted) {
-      setState(() => _isSimulating = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Pothole simulated: Ignored by gyro filter (0°/s)'),
-          duration: Duration(seconds: 2),
-        ),
-      );
-    }
-  }
-
-  /// Simulates dropping the phone while stationary or dismounting.
-  Future<void> _simulateDroppedPhone() async {
-    if (_isSimulating) return;
-    setState(() => _isSimulating = true);
-
-    final d = widget.detector;
-    d.isSimulationActive = true;
-
-    // Stationary (speed = 0)
-    d.feedGpsSpeed(0.0, isSimulated: true);
-    d.feedHelmetGyro(0.0, 0.0, 0.0); // Helmet not rotating
-
-    // High impact shock on phone: 36 m/s^2 (~3.67g)
-    d.feedAccelerometer(25.0, 20.0, 15.0);
-    await Future.delayed(const Duration(milliseconds: 400));
-
-    d.feedAccelerometer(0.0, 0.0, 9.81);
-    d.isSimulationActive = false;
-    d.runMlInference();
-
-    if (mounted) {
-      setState(() => _isSimulating = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Dropped phone simulated: Ignored (0 initial speed)'),
-          duration: Duration(seconds: 2),
-        ),
-      );
-    }
-  }
 
   String _mlLabel(RideEventClass c) {
     switch (c) {
@@ -257,113 +154,61 @@ class _SimulationPanelState extends State<SimulationPanel> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'PRESET SCENARIOS',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white54,
-                        letterSpacing: 1,
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.04),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Text(
+                        'Fuses phone GPS speed, impact G-force, and helmet rotation to detect crashes, then verifies with the on-device ML model.',
+                        style: TextStyle(fontSize: 12, color: Colors.white70),
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    // Instant Alert Button
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: () => d.triggerSimulatedAlert(),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: kAccentOrange,
-                          padding: const EdgeInsets.symmetric(vertical: 11),
-                        ),
-                        icon: const Icon(Icons.notifications_active, size: 18),
-                        label: const Text('🚨 Instant Test Alert Modal',
-                            style: TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.bold)),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed:
-                                _isSimulating ? null : _simulateHighwayCrash,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: kSosRed,
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                            ),
-                            icon: const Icon(Icons.car_crash, size: 18),
-                            label: Text(_isSimulating ? 'Simulating...' : 'Crash Preset',
-                                style: const TextStyle(fontSize: 12)),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _isSimulating ? null : _simulatePothole,
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                            ),
-                            icon: const Icon(Icons.waves, size: 18),
-                            label: const Text('Pothole',
-                                style: TextStyle(fontSize: 12)),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed:
-                                _isSimulating ? null : _simulateDroppedPhone,
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                            ),
-                            icon: const Icon(Icons.phone_android, size: 18),
-                            label: const Text('Dropped Phone',
-                                style: TextStyle(fontSize: 12)),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextButton.icon(
-                            onPressed: () {
-                              d.reset();
-                              setState(() {
-                                _sliderSpeed = 60;
-                                _sliderAccelG = 1.0;
-                                _sliderGyro = 0;
-                              });
-                            },
-                            icon: const Icon(Icons.refresh, size: 18),
-                            label: const Text('Reset',
-                                style: TextStyle(fontSize: 12)),
-                          ),
-                        ),
-                      ],
-                    ),
+                    const SizedBox(height: 12),
                     if (d.lastMlPrediction != null) ...[
                       const SizedBox(height: 10),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           color: Colors.white.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(10),
                           border: Border.all(color: Colors.white12),
                         ),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Icon(Icons.psychology_outlined, size: 16, color: kAccentOrange),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'ML Inference: ${_mlLabel(d.lastMlPrediction!)} (${((d.lastMlConfidence ?? 1.0) * 100).toStringAsFixed(0)}% confidence)',
-                                style: const TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600),
-                              ),
+                            Row(
+                              children: [
+                                const Icon(Icons.psychology_outlined,
+                                    size: 16, color: kAccentOrange),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'ML Prediction: ${_mlLabel(d.lastMlPrediction!)} (${((d.lastMlConfidence ?? 1.0) * 100).toStringAsFixed(0)}%)',
+                                    style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                              ],
                             ),
+                            if (d.lastMlProbabilities != null) ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: d.lastMlProbabilities!.entries
+                                    .map((e) => Text(
+                                          '${_mlLabel(e.key)}: ${(e.value * 100).toStringAsFixed(0)}%',
+                                          style: const TextStyle(
+                                              fontSize: 11,
+                                              color: Colors.white60),
+                                        ))
+                                    .toList(),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -371,7 +216,7 @@ class _SimulationPanelState extends State<SimulationPanel> {
                     const SizedBox(height: 16),
 
                     const Text(
-                      'MANUAL SENSOR INJECTION',
+                      'MANUAL SENSOR & ML TEST',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -388,7 +233,7 @@ class _SimulationPanelState extends State<SimulationPanel> {
                       max: 140,
                       onChanged: (v) {
                         setState(() => _sliderSpeed = v);
-                        d.feedGpsSpeed(v);
+                        d.feedGpsSpeed(v, isSimulated: true);
                       },
                     ),
                     _sliderControl(
@@ -398,7 +243,6 @@ class _SimulationPanelState extends State<SimulationPanel> {
                       max: 8.0,
                       onChanged: (v) {
                         setState(() => _sliderAccelG = v);
-                        // Feed m/s^2 equivalent (g * 9.80665)
                         d.feedAccelerometer(0, 0, v * 9.80665);
                       },
                     ),
@@ -411,6 +255,64 @@ class _SimulationPanelState extends State<SimulationPanel> {
                         setState(() => _sliderGyro = v);
                         d.feedHelmetGyro(0, 0, v);
                       },
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: () {
+                              d.feedGpsSpeed(_sliderSpeed, isSimulated: true);
+                              d.feedAccelerometer(
+                                  0, 0, _sliderAccelG * 9.80665);
+                              d.feedHelmetGyro(0, 0, _sliderGyro);
+                              d.runMlInference();
+
+                              final isHarsh = d.lastMlPrediction ==
+                                      RideEventClass.severeCrash ||
+                                  (_sliderAccelG >= CrashDetector.kImpactG &&
+                                      _sliderGyro >=
+                                          CrashDetector.kGyroSpikeDegPerSec);
+
+                              if (isHarsh) {
+                                d.triggerSimulatedAlert();
+                              } else {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('No crash detected'),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              }
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: kGoodGreen,
+                              foregroundColor: Colors.black,
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                            icon: const Icon(Icons.psychology, size: 18),
+                            label: const Text(
+                              'Test ML Model',
+                              style: TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton.icon(
+                          onPressed: () {
+                            d.reset();
+                            setState(() {
+                              _sliderSpeed = 60;
+                              _sliderAccelG = 1.0;
+                              _sliderGyro = 0;
+                            });
+                          },
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: const Text('Reset',
+                              style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
                     ),
                   ],
                 ),

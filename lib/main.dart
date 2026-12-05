@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'gyro.dart';
+import 'pages/group_ride_page.dart';
+import 'services/ride_service.dart';
 import 'crash_detector.dart';
 import 'crash_countdown_dialog.dart';
 import 'simulation_panel.dart';
@@ -484,6 +486,15 @@ class _ShellState extends State<Shell> {
     }
   }
 
+  final rideService = RideService();
+
+  void _syncLocation() {
+    final pos = tracker.pos;
+    if (pos != null) {
+      rideService.updateLocation(pos);
+    }
+  }
+
   @override
   void dispose() {
     _linkSub?.cancel();
@@ -493,11 +504,13 @@ class _ShellState extends State<Shell> {
     helmet.gyro.removeListener(_onGyroUpdate);
     crashDetector.removeListener(_onCrashUpdate);
 
+    tracker.removeListener(_syncLocation);
     tracker.dispose();
     helmet.dispose();
     contacts.dispose();
     crashDetector.dispose();
     groupRideService.dispose();
+    rideService.dispose();
     authService.dispose();
     super.dispose();
   }
@@ -978,44 +991,7 @@ class _HomePageState extends State<HomePage> {
                 builder: (context, snapshot) {
                   final activeRide = snapshot.data;
                   if (activeRide == null) {
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(16),
-                      onTap: () => _openConvoyDialog(context),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: kCard,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: kAccent.withValues(alpha: 0.3)),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(Icons.groups, color: kAccent, size: 20),
-                            SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Ride Together (Group Convoy)',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                  Text(
-                                    'Track group live on map • Crash mesh alerts',
-                                    style: TextStyle(fontSize: 11, color: Colors.white54),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Icon(Icons.chevron_right, color: Colors.white38, size: 18),
-                          ],
-                        ),
-                      ),
-                    );
+                    return const SizedBox.shrink();
                   }
 
                   return InkWell(
