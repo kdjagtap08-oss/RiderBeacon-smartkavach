@@ -10,7 +10,10 @@ import '../models/ride.dart';
 
 /// Manages creating, joining, and syncing a group ride via Firebase Realtime Database.
 class RideService extends ChangeNotifier {
-  final FirebaseDatabase _db = FirebaseDatabase.instance;
+  RideService({FirebaseDatabase? database}) : _injectedDb = database;
+
+  final FirebaseDatabase? _injectedDb;
+  FirebaseDatabase get _db => _injectedDb ?? FirebaseDatabase.instance;
 
   Ride? activeRide;
   String? currentMemberId;

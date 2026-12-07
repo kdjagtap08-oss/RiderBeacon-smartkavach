@@ -165,7 +165,7 @@ class _DestinationPickerPageState extends State<DestinationPickerPage> {
                     child: ListView.separated(
                       shrinkWrap: true,
                       itemCount: _results.length,
-                      separatorBuilder: (_, __) =>
+                      separatorBuilder: (_, _) =>
                           const Divider(height: 1, color: Colors.white12),
                       itemBuilder: (context, i) {
                         final r = _results[i];

@@ -29,7 +29,6 @@ import 'convoy_calculator.dart';
 import 'convoy_rider_marker.dart';
 import 'group_ride_sheet.dart';
 import 'convoy_crash_dialog.dart';
-import 'convoy_join_dialog.dart';
 import 'convoy_route_service.dart';
 import 'auth_service.dart';
 import 'package:app_links/app_links.dart';
@@ -822,28 +821,6 @@ class _HomePageState extends State<HomePage> {
       _offTrackMembers.add(userId);
     } else if (!offTrack && _offTrackMembers.contains(userId)) {
       _offTrackMembers.remove(userId);
-    }
-  }
-
-  Future<void> _openConvoyDialog(BuildContext context) async {
-    if (widget.auth == null || widget.groupRide == null) return;
-    final joined = await showDialog<bool>(
-      context: context,
-      builder: (_) => ConvoyJoinDialog(
-        authService: widget.auth!,
-        groupRideService: widget.groupRide!,
-        currentLocation: widget.t.pos ?? const LatLng(19.0760, 72.8777),
-      ),
-    );
-
-    if (joined == true && mounted) {
-      setState(() {
-        _lastDestinationLocation = null;
-        _memberRoutes.clear();
-        _memberRouteStartPos.clear();
-        _inFlightRouteRequests.clear();
-      });
-      _checkAndFetchRoutes();
     }
   }
 

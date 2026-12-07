@@ -31,11 +31,11 @@ void main() {
       expect(find.text('GYRO'), findsOneWidget);
       expect(find.text('SPEED'), findsOneWidget);
 
-      // Preset buttons should not be visible when collapsed
-      expect(find.text('PRESET SCENARIOS'), findsNothing);
+      // Expanded controls should not be visible when collapsed
+      expect(find.text('MANUAL SENSOR & ML TEST'), findsNothing);
     });
 
-    testWidgets('expands when tapped to reveal presets and sliders',
+    testWidgets('expands when tapped to reveal sliders and ML test button',
         (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -49,15 +49,15 @@ void main() {
       await tester.tap(find.text('Crash Simulator & Diagnostics'));
       await tester.pumpAndSettle();
 
-      expect(find.text('PRESET SCENARIOS'), findsOneWidget);
-      expect(find.text('Crash Preset'), findsOneWidget);
-      expect(find.text('Pothole'), findsOneWidget);
-      expect(find.text('Dropped Phone'), findsOneWidget);
+      expect(find.text('MANUAL SENSOR & ML TEST'), findsOneWidget);
+      expect(find.text('Speed: 60 km/h'), findsOneWidget);
+      expect(find.text('Impact G: 1.00g'), findsOneWidget);
+      expect(find.text('Gyro: 0°/s'), findsOneWidget);
+      expect(find.text('Test ML Model'), findsOneWidget);
       expect(find.text('Reset'), findsOneWidget);
-      expect(find.text('MANUAL SENSOR INJECTION'), findsOneWidget);
     });
 
-    testWidgets('Pothole preset feeds spike and remains in idle state',
+    testWidgets('Test ML Model with default calm readings reports no crash',
         (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -70,19 +70,15 @@ void main() {
       await tester.tap(find.text('Crash Simulator & Diagnostics'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Pothole'));
-      // Pump 100ms into the shock to inspect peak transient
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Test ML Model'));
+      await tester.pump();
 
       expect(detector.state, CrashState.idle);
-      expect(detector.lastAccelG, greaterThan(3.0));
-
-      // Complete shock duration (400ms settles back)
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(detector.state, CrashState.idle);
+      expect(detector.lastMlPrediction, isNotNull);
+      expect(find.text('No crash detected'), findsOneWidget);
     });
 
-    testWidgets('Dropped phone preset feeds spike and remains in idle state',
+    testWidgets('Test ML Model triggers alert on high G-force and gyro readings',
         (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -95,16 +91,18 @@ void main() {
       await tester.tap(find.text('Crash Simulator & Diagnostics'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Dropped Phone'));
-      // Pump 100ms into the shock to inspect peak transient
-      await tester.pump(const Duration(milliseconds: 100));
+      // Drag Impact G slider (2nd slider) and Gyro slider (3rd slider) to high values
+      final sliders = find.byType(Slider);
+      expect(sliders, findsNWidgets(3));
+      await tester.drag(sliders.at(1), const Offset(300, 0));
+      await tester.drag(sliders.at(2), const Offset(300, 0));
+      await tester.pumpAndSettle();
 
-      expect(detector.state, CrashState.idle);
-      expect(detector.lastAccelG, greaterThan(3.0));
+      await tester.tap(find.text('Test ML Model'));
+      await tester.pump();
 
-      // Complete shock duration
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(detector.state, CrashState.idle);
+      expect(detector.state, CrashState.alertTriggered);
+      expect(find.textContaining('ML Prediction:'), findsOneWidget);
     });
 
     testWidgets('Reset button clears detector and restores slider defaults',
@@ -126,6 +124,9 @@ void main() {
       await tester.pump();
 
       expect(detector.state, CrashState.idle);
+      expect(find.text('Speed: 60 km/h'), findsOneWidget);
+      expect(find.text('Impact G: 1.00g'), findsOneWidget);
+      expect(find.text('Gyro: 0°/s'), findsOneWidget);
     });
   });
 }

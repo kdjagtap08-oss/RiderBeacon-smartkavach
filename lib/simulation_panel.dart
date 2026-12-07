@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'crash_detector.dart';
 import 'ml_crash_classifier.dart';
