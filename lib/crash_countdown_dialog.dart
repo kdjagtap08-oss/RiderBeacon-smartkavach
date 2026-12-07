@@ -78,12 +78,18 @@ class _CrashCountdownDialogState extends State<CrashCountdownDialog>
       child: Scaffold(
         backgroundColor: kDarkModalBg,
         body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: (constraints.maxHeight - 40).clamp(0.0, double.infinity),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
                 // Top Header Warning
                 Column(
                   children: [
@@ -184,6 +190,8 @@ class _CrashCountdownDialogState extends State<CrashCountdownDialog>
                         icon: const Icon(Icons.check_circle_outline, size: 28),
                         label: const Text(
                           "I'M OK — CANCEL SOS",
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
@@ -204,6 +212,8 @@ class _CrashCountdownDialogState extends State<CrashCountdownDialog>
                   ],
                 ),
               ],
+            ),
+            ),
             ),
           ),
         ),

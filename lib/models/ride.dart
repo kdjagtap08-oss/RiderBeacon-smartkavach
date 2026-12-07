@@ -32,6 +32,7 @@ class RideMember {
     required this.status,
     required this.updatedAt,
     this.destName,
+    this.phone,
   });
 
   final String id;
@@ -46,10 +47,43 @@ class RideMember {
   final RiderStatus status;
   final int updatedAt;
   final String? destName;
+  final String? phone;
 
   LatLng get position => LatLng(lat, lng);
   LatLng get source => LatLng(sourceLat, sourceLng);
   LatLng get destination => LatLng(destLat, destLng);
+
+  RideMember copyWith({
+    String? id,
+    String? name,
+    String? role,
+    double? lat,
+    double? lng,
+    double? sourceLat,
+    double? sourceLng,
+    double? destLat,
+    double? destLng,
+    RiderStatus? status,
+    int? updatedAt,
+    String? destName,
+    String? phone,
+  }) {
+    return RideMember(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      role: role ?? this.role,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
+      sourceLat: sourceLat ?? this.sourceLat,
+      sourceLng: sourceLng ?? this.sourceLng,
+      destLat: destLat ?? this.destLat,
+      destLng: destLng ?? this.destLng,
+      status: status ?? this.status,
+      updatedAt: updatedAt ?? this.updatedAt,
+      destName: destName ?? this.destName,
+      phone: phone ?? this.phone,
+    );
+  }
 
   factory RideMember.fromMap(String id, Map<dynamic, dynamic> map) {
     return RideMember(
@@ -65,6 +99,7 @@ class RideMember {
       status: RiderStatus.fromString(map['status'] as String?),
       updatedAt: (map['updatedAt'] as num?)?.toInt() ?? 0,
       destName: map['destName'] as String?,
+      phone: map['phone'] as String?,
     );
   }
 
@@ -80,6 +115,7 @@ class RideMember {
         'status': status.dbValue,
         'updatedAt': updatedAt,
         if (destName != null && destName!.isNotEmpty) 'destName': destName,
+        if (phone != null && phone!.isNotEmpty) 'phone': phone,
       };
 }
 

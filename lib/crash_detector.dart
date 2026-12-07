@@ -191,7 +191,16 @@ class CrashDetector extends ChangeNotifier {
     lastMlProbabilities = probs;
     lastMlPrediction = top;
     lastMlConfidence = probs[top];
+    notifyListeners();
     return top;
+  }
+
+  /// Replaces the rolling 50-sample ML window for showcase/diagnostic scenarios
+  /// without bypassing the classifier.
+  void loadSimulationWindow(List<List<double>> samples) {
+    _rollingWindow
+      ..clear()
+      ..addAll(samples.length > 50 ? samples.sublist(samples.length - 50) : samples);
   }
 
   /// Feed live GPS speed in km/h (from phone GPS Tracker or simulator).

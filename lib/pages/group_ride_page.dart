@@ -3,10 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../auth_service.dart';
 import '../models/ride.dart';
 import '../services/geocoding_service.dart';
 import '../services/ride_service.dart';
 import '../services/routing_service.dart';
+import '../sos_service.dart';
 import 'destination_picker_page.dart';
 
 const _kCard = Color(0xFF181D25);
@@ -29,10 +31,12 @@ class GroupRidePage extends StatefulWidget {
     super.key,
     required this.rideService,
     required this.currentPos,
+    this.authService,
   });
 
   final RideService rideService;
   final LatLng? currentPos;
+  final AuthService? authService;
 
   @override
   State<GroupRidePage> createState() => _GroupRidePageState();
@@ -41,6 +45,9 @@ class GroupRidePage extends StatefulWidget {
 class _GroupRidePageState extends State<GroupRidePage> {
   _LobbyMode _mode = _LobbyMode.landing;
   bool _viewingActiveRide = true;
+  final MapController _groupMapController = MapController();
+  final GlobalKey _groupMapKey = GlobalKey();
+  bool _addDemoBotsOnCreate = false;
 
   // Join state
   final _codeCtrl = TextEditingController();
@@ -62,6 +69,28 @@ class _GroupRidePageState extends State<GroupRidePage> {
   final _routingService = RoutingService();
   final Map<String, RouteResult?> _routeCache = {};
   final Set<String> _fetchingKeys = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _syncDefaultNames();
+  }
+
+  @override
+  void didUpdateWidget(covariant GroupRidePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.authService != widget.authService) {
+      _syncDefaultNames();
+    }
+  }
+
+  void _syncDefaultNames() {
+    final name = widget.authService?.currentUser?.displayName;
+    if (name != null && name.trim().isNotEmpty) {
+      if (_nameCtrl.text == 'Rider') _nameCtrl.text = name.trim();
+      if (_createNameCtrl.text == 'Rider') _createNameCtrl.text = name.trim();
+    }
+  }
 
   @override
   void dispose() {
@@ -126,6 +155,54 @@ class _GroupRidePageState extends State<GroupRidePage> {
         ),
       ),
     );
+  }
+
+  void _scrollToGroupMap() {
+    final mapCtx = _groupMapKey.currentContext;
+    if (mapCtx != null) {
+      Scrollable.ensureVisible(
+        mapCtx,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOut,
+        alignment: 0.08,
+      );
+    }
+  }
+
+  void _focusGroupMember(RideMember m) {
+    _scrollToGroupMap();
+    try {
+      _groupMapController.move(m.position, 16);
+    } catch (_) {}
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Focused on ${m.name}'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _fitGroupRide(List<RideMember> members) {
+    final points = <LatLng>[
+      if (widget.currentPos != null) widget.currentPos!,
+      for (final m in members) ...[m.position, m.destination],
+    ];
+    if (points.isEmpty) return;
+    _scrollToGroupMap();
+    try {
+      if (points.length == 1) {
+        _groupMapController.move(points.first, 15);
+      } else {
+        final bounds = LatLngBounds.fromPoints(points);
+        _groupMapController.fitCamera(
+          CameraFit.bounds(
+            bounds: bounds,
+            padding: const EdgeInsets.all(36),
+            maxZoom: 16,
+          ),
+        );
+      }
+    } catch (_) {}
   }
 
   bool _isStale(RideMember m) =>
@@ -477,6 +554,52 @@ class _GroupRidePageState extends State<GroupRidePage> {
             ),
           ),
         ),
+        const SizedBox(height: 16),
+        InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: () {
+            setState(() => _viewingActiveRide = true);
+            final user = widget.authService?.currentUser;
+            rs.startDemoRide(
+              riderName: user?.displayName ?? _createNameCtrl.text,
+              phone: user?.phoneNumber,
+              currentPos: widget.currentPos,
+            );
+          },
+          child: _card(
+            child: const Row(
+              children: [
+                CircleAvatar(
+                  radius: 26,
+                  backgroundColor: Color(0x33F7B801),
+                  child: Icon(Icons.science_outlined,
+                      color: Color(0xFFF7B801), size: 28),
+                ),
+                SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Start Demo Convoy (1 Phone)',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        'Showcase Focus, Directions, Call & Ridemate SOS offline',
+                        style: TextStyle(color: Colors.white54, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -496,9 +619,13 @@ class _GroupRidePageState extends State<GroupRidePage> {
               icon: const Icon(Icons.arrow_back),
               onPressed: () => setState(() => _mode = _LobbyMode.landing),
             ),
-            const Text(
-              'My Ride',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            const Expanded(
+              child: Text(
+                'My Ride',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+              ),
             ),
           ],
         ),
@@ -558,11 +685,14 @@ class _GroupRidePageState extends State<GroupRidePage> {
               icon: const Icon(Icons.arrow_back),
               onPressed: () => setState(() => _mode = _LobbyMode.landing),
             ),
-            const Text(
-              'Search Ride',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            const Expanded(
+              child: Text(
+                'Search Ride',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+              ),
             ),
-            const Spacer(),
             IconButton(
               icon: const Icon(Icons.refresh),
               onPressed: _loadingRides ? null : _loadAvailableRides,
@@ -657,9 +787,13 @@ class _GroupRidePageState extends State<GroupRidePage> {
               icon: const Icon(Icons.arrow_back),
               onPressed: () => setState(() => _mode = _LobbyMode.landing),
             ),
-            const Text(
-              'Create a Ride',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            const Expanded(
+              child: Text(
+                'Create a Ride',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+              ),
             ),
           ],
         ),
@@ -704,13 +838,15 @@ class _GroupRidePageState extends State<GroupRidePage> {
                     color: hasGps ? _kGood : Colors.white38,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    hasGps
-                        ? 'Starting from: your current location'
-                        : 'Waiting for GPS...',
-                    style: TextStyle(
-                      color: hasGps ? Colors.white70 : Colors.white54,
-                      fontSize: 13,
+                  Expanded(
+                    child: Text(
+                      hasGps
+                          ? 'Starting from: your current location'
+                          : 'Waiting for GPS...',
+                      style: TextStyle(
+                        color: hasGps ? Colors.white70 : Colors.white54,
+                        fontSize: 13,
+                      ),
                     ),
                   ),
                 ],
@@ -751,22 +887,42 @@ class _GroupRidePageState extends State<GroupRidePage> {
                     ],
                   ),
                 ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                value: _addDemoBotsOnCreate,
+                onChanged: (v) =>
+                    setState(() => _addDemoBotsOnCreate = v ?? false),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text(
+                  'Add test / simulated ridemates',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  'Adds 2 simulated riders locally so you can test focus, call & SOS solo',
+                  style: TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+              ),
+              const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
                   onPressed: canCreate
-                      ? () {
+                      ? () async {
                           final pos = widget.currentPos!;
                           setState(() => _viewingActiveRide = true);
-                          rs.createRide(
+                          final ok = await rs.createRide(
                             rideName: _rideNameCtrl.text,
                             leaderName: _createNameCtrl.text,
                             currentPos: pos,
                             source: pos,
                             destination: _chosenDest!.point,
                             destName: _chosenDest!.label,
+                            phone: widget.authService?.currentUser?.phoneNumber,
                           );
+                          if (ok && _addDemoBotsOnCreate && mounted) {
+                            rs.addDemoRidemates(nearPos: pos);
+                          }
                         }
                       : null,
                   icon: const Icon(Icons.flag),
@@ -801,9 +957,13 @@ class _GroupRidePageState extends State<GroupRidePage> {
               icon: const Icon(Icons.arrow_back),
               onPressed: () => setState(() => _mode = _LobbyMode.landing),
             ),
-            const Text(
-              'Join a Ride',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            const Expanded(
+              child: Text(
+                'Join a Ride',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+              ),
             ),
           ],
         ),
@@ -908,6 +1068,7 @@ class _GroupRidePageState extends State<GroupRidePage> {
                             currentPos: selectedSource,
                             source: selectedSource,
                             destination: selectedSource,
+                            phone: widget.authService?.currentUser?.phoneNumber,
                             useCustomLocation: !_joinUseCurrentLoc,
                           );
                         }
@@ -933,92 +1094,112 @@ class _GroupRidePageState extends State<GroupRidePage> {
             ? members.first.position
             : const LatLng(20.5937, 78.9629));
 
-    return ListView(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
-      children: [
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
         _card(
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () => setState(() {
-                  _viewingActiveRide = false;
-                  _mode = _LobbyMode.landing;
-                }),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      ride.name,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
+              Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.arrow_back),
+                    onPressed: () => setState(() {
+                      _viewingActiveRide = false;
+                      _mode = _LobbyMode.landing;
+                    }),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(
-                          child: Text(
-                            'Code: ${ride.code}',
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _kAccent,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1.5,
-                            ),
+                        Text(
+                          ride.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                        const SizedBox(width: 4),
-                        IconButton(
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                          icon: const Icon(Icons.copy, size: 16),
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: ride.code));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Copied ${ride.code}')),
-                            );
-                          },
+                        const SizedBox(height: 2),
+                        Text(
+                          'Code: ${ride.code}',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _kAccent,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.5,
+                          ),
                         ),
                       ],
                     ),
-                  ],
-                ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () async {
+                      final isLeader = rs.currentMemberId == ride.leaderId;
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: Text(isLeader ? 'End Ride?' : 'Leave Ride?'),
+                          content: Text(
+                            isLeader
+                                ? 'You are the leader. Leaving will end this ride for everyone.'
+                                : 'Are you sure you want to leave this ride?',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(false),
+                              child: const Text('Cancel'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.of(ctx).pop(true),
+                              style: FilledButton.styleFrom(
+                                  backgroundColor: _kSos),
+                              child: Text(isLeader ? 'End Ride' : 'Leave'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirmed == true) {
+                        await rs.leaveRide();
+                      }
+                    },
+                    icon: const Icon(Icons.logout, color: _kSos, size: 18),
+                    label: const Text('Leave', style: TextStyle(color: _kSos)),
+                  ),
+                ],
               ),
-              TextButton.icon(
-                onPressed: () async {
-                  final isLeader = rs.currentMemberId == ride.leaderId;
-                  final confirmed = await showDialog<bool>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: Text(isLeader ? 'End Ride?' : 'Leave Ride?'),
-                      content: Text(
-                        isLeader
-                            ? 'You are the leader. Leaving will end this ride for everyone.'
-                            : 'Are you sure you want to leave this ride?',
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.of(ctx).pop(false),
-                          child: const Text('Cancel'),
-                        ),
-                        FilledButton(
-                          onPressed: () => Navigator.of(ctx).pop(true),
-                          style: FilledButton.styleFrom(backgroundColor: _kSos),
-                          child: Text(isLeader ? 'End Ride' : 'Leave'),
-                        ),
-                      ],
-                    ),
-                  );
-                  if (confirmed == true) {
-                    await rs.leaveRide();
-                  }
-                },
-                icon: const Icon(Icons.logout, color: _kSos),
-                label: const Text('Leave', style: TextStyle(color: _kSos)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: ride.code));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Copied ${ride.code}')),
+                      );
+                    },
+                    icon: const Icon(Icons.copy, size: 15),
+                    label: const Text('Copy Code', style: TextStyle(fontSize: 12)),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: () =>
+                        RideService.shareRideInvite(ride, viaWhatsApp: true),
+                    icon: const Icon(Icons.chat, size: 15, color: _kGood),
+                    label: const Text('WhatsApp', style: TextStyle(fontSize: 12)),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => RideService.shareRideInvite(ride),
+                    icon: const Icon(Icons.share, size: 15),
+                    label: const Text('Share Link', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
               ),
             ],
           ),
@@ -1052,74 +1233,115 @@ class _GroupRidePageState extends State<GroupRidePage> {
           ),
         ),
         const SizedBox(height: 12),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: SizedBox(
-            height: 250,
-            child: FlutterMap(
-              options: MapOptions(initialCenter: center, initialZoom: 13),
-              children: [
-                TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.example.smartkavach',
-                ),
-                PolylineLayer(
-                  polylines: _buildMergedPolylines(members, ride.leaderId),
-                ),
-                MarkerLayer(
-                  markers: [
-                    for (var i = 0; i < members.length; i++) ...[
-                      Marker(
-                        point: members[i].position,
-                        width: 90,
-                        height: 52,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _kCard,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: _isStale(members[i])
-                                      ? Colors.grey
-                                      : _statusColor(members[i].status),
-                                ),
-                              ),
-                              child: Text(
-                                members[i].name,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 11),
+        KeyedSubtree(
+          key: _groupMapKey,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(20),
+            child: SizedBox(
+              height: 250,
+              child: Stack(
+                children: [
+                  FlutterMap(
+                    mapController: _groupMapController,
+                    options: MapOptions(initialCenter: center, initialZoom: 13),
+                    children: [
+                      TileLayer(
+                        urlTemplate:
+                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'com.example.smartkavach',
+                      ),
+                      PolylineLayer(
+                        polylines:
+                            _buildMergedPolylines(members, ride.leaderId),
+                      ),
+                      MarkerLayer(
+                        markers: [
+                          for (var i = 0; i < members.length; i++) ...[
+                            Marker(
+                              point: members[i].position,
+                              width: 90,
+                              height: 52,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: _kCard,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: _isStale(members[i])
+                                            ? Colors.grey
+                                            : _statusColor(members[i].status),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      members[i].name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  ),
+                                  Icon(
+                                    _statusIcon(members[i].status),
+                                    color: _isStale(members[i])
+                                        ? Colors.grey
+                                        : _statusColor(members[i].status),
+                                    size: 24,
+                                  ),
+                                ],
                               ),
                             ),
-                            Icon(
-                              _statusIcon(members[i].status),
-                              color: _isStale(members[i])
-                                  ? Colors.grey
-                                  : _statusColor(members[i].status),
-                              size: 24,
+                            Marker(
+                              point: members[i].destination,
+                              width: 24,
+                              height: 24,
+                              child: Icon(
+                                Icons.flag,
+                                color: _kRouteColors[i % _kRouteColors.length],
+                                size: 20,
+                              ),
                             ),
                           ],
-                        ),
-                      ),
-                      Marker(
-                        point: members[i].destination,
-                        width: 24,
-                        height: 24,
-                        child: Icon(
-                          Icons.flag,
-                          color: _kRouteColors[i % _kRouteColors.length],
-                          size: 20,
-                        ),
+                        ],
                       ),
                     ],
-                  ],
-                ),
-              ],
+                  ),
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        FloatingActionButton.small(
+                          heroTag: 'group_fit_ride',
+                          backgroundColor: _kCard,
+                          foregroundColor: _kAccent,
+                          tooltip: 'Fit entire group ride',
+                          onPressed: () => _fitGroupRide(members),
+                          child: const Icon(Icons.fit_screen, size: 18),
+                        ),
+                        const SizedBox(height: 6),
+                        FloatingActionButton.small(
+                          heroTag: 'group_recenter',
+                          backgroundColor: _kCard,
+                          foregroundColor: Colors.white,
+                          tooltip: 'Center on current location',
+                          onPressed: () {
+                            try {
+                              _groupMapController.move(center, 15);
+                            } catch (_) {}
+                          },
+                          child: const Icon(Icons.my_location, size: 18),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -1128,9 +1350,41 @@ class _GroupRidePageState extends State<GroupRidePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Members (${members.length})',
-                style: const TextStyle(fontWeight: FontWeight.w700),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Text(
+                    'Members (${members.length})',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      if (!rs.hasDemoMembers)
+                        TextButton.icon(
+                          onPressed: () =>
+                              rs.addDemoRidemates(nearPos: widget.currentPos),
+                          icon: const Icon(Icons.person_add, size: 15),
+                          label: const Text('Add Demo',
+                              style: TextStyle(fontSize: 12)),
+                        ),
+                      TextButton.icon(
+                        onPressed: () {
+                          rs.simulateDemoRidemateCrash(
+                            currentPos: widget.currentPos,
+                          );
+                        },
+                        icon: const Icon(Icons.warning_amber_rounded,
+                            size: 15, color: _kSos),
+                        label: const Text('Crash Demo',
+                            style: TextStyle(fontSize: 12, color: _kSos)),
+                      ),
+                    ],
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
               for (final m in members)
@@ -1138,6 +1392,7 @@ class _GroupRidePageState extends State<GroupRidePage> {
                   final key = _routeKey(m);
                   final routeFailed =
                       _routeCache.containsKey(key) && _routeCache[key] == null;
+                  final isMe = m.id == rs.currentMemberId;
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: CircleAvatar(
@@ -1148,7 +1403,7 @@ class _GroupRidePageState extends State<GroupRidePage> {
                         color: _statusColor(m.status),
                       ),
                     ),
-                    title: Text('${m.name} (${m.role})'),
+                    title: Text(isMe ? '${m.name} (You)' : '${m.name} (${m.role})'),
                     subtitle: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -1177,21 +1432,77 @@ class _GroupRidePageState extends State<GroupRidePage> {
                           ),
                       ],
                     ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Focus on ${m.name}',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(
+                              minWidth: 34, minHeight: 34),
+                          icon: const Icon(Icons.center_focus_strong,
+                              size: 19, color: Color(0xFF4EA8DE)),
+                          onPressed: () => _focusGroupMember(m),
+                        ),
+                        if (!isMe) ...[
+                          IconButton(
+                            tooltip: 'Directions to ${m.name}',
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.all(6),
+                            constraints: const BoxConstraints(
+                                minWidth: 34, minHeight: 34),
+                            icon: const Icon(Icons.directions,
+                                size: 19, color: _kAccent),
+                            onPressed: () =>
+                                SosService.openDirectionsTo(m.position),
+                          ),
+                          IconButton(
+                            tooltip: 'Call ${m.name}',
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.all(6),
+                            constraints: const BoxConstraints(
+                                minWidth: 34, minHeight: 34),
+                            icon: Icon(
+                              Icons.call,
+                              size: 19,
+                              color: (m.phone != null && m.phone!.isNotEmpty)
+                                  ? _kGood
+                                  : Colors.white24,
+                            ),
+                            onPressed: () async {
+                              if (m.phone == null || m.phone!.isEmpty) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                        'No phone number saved for ${m.name}'),
+                                  ),
+                                );
+                                return;
+                              }
+                              await SosService.callRidemate(m.phone!);
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
                   );
                 }),
             ],
           ),
         ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _card({required Widget child}) => Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: _kCard,
-          borderRadius: BorderRadius.circular(20),
+  Widget _card({required Widget child}) => Material(
+        color: _kCard,
+        borderRadius: BorderRadius.circular(20),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: child,
         ),
-        child: child,
       );
 }

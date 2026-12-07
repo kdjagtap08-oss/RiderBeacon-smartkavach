@@ -2,6 +2,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
+import 'crash_detector.dart';
+import 'models/ride.dart';
+
 @pragma('vm:entry-point')
 void startForegroundCallback() {
   FlutterForegroundTask.setTaskHandler(SmartKavachTaskHandler());
@@ -27,9 +30,23 @@ class SmartKavachTaskHandler extends TaskHandler {
     }
   }
 
+  static const _notifPrefix = 'SK_NOTIF::';
+  static const _notifSep = '||';
+
   @override
   void onReceiveData(Object data) {
     if (data is String) {
+      if (data.startsWith(_notifPrefix)) {
+        final payload = data.substring(_notifPrefix.length);
+        final idx = payload.indexOf(_notifSep);
+        if (idx > 0) {
+          FlutterForegroundTask.updateService(
+            notificationTitle: payload.substring(0, idx),
+            notificationText: payload.substring(idx + _notifSep.length),
+          );
+          return;
+        }
+      }
       FlutterForegroundTask.updateService(
         notificationTitle: 'SmartKavach • Ride Guard Active',
         notificationText: data,
@@ -111,6 +128,89 @@ class ForegroundServiceManager {
     );
 
     return result is ServiceRequestSuccess;
+  }
+
+  /// Builds a concise, human-readable persistent notification summary for both
+  /// solo rides and active group convoys.
+  static ({String title, String text}) buildRideSummary({
+    required double speedKmh,
+    required bool helmetConnected,
+    Ride? activeRide,
+    CrashState crashState = CrashState.idle,
+    int emergencyContactCount = 0,
+  }) {
+    final speedText = '${speedKmh.toStringAsFixed(0)} km/h';
+    final helmetText = helmetConnected ? 'Helmet OK' : 'Helmet Offline';
+
+    if (crashState == CrashState.alertTriggered) {
+      return (
+        title: '🚨 SOS ALERT TRIGGERED • SmartKavach',
+        text: activeRide != null
+            ? 'Group ${activeRide.name} (${activeRide.code}) • Check phone immediately'
+            : '$speedText • Check crash countdown immediately',
+      );
+    }
+
+    if (activeRide != null) {
+      final members = activeRide.members.values.toList();
+      final emergencies =
+          members.where((m) => m.status == RiderStatus.emergency).toList();
+      final ridingCount =
+          members.where((m) => m.status == RiderStatus.riding).length;
+      final breakCount =
+          members.where((m) => m.status == RiderStatus.onBreak).length;
+      final mechCount =
+          members.where((m) => m.status == RiderStatus.mechanical).length;
+
+      final title = emergencies.isNotEmpty
+          ? '🚨 SOS: ${emergencies.map((m) => m.name).join(', ')} • ${activeRide.code}'
+          : 'Group: ${activeRide.name} (${activeRide.code}) • ${members.length} riders';
+
+      final summaryParts = <String>[
+        if (emergencies.isNotEmpty) '${emergencies.length} SOS',
+        if (ridingCount > 0) '$ridingCount riding',
+        if (breakCount > 0) '$breakCount break',
+        if (mechCount > 0) '$mechCount mech',
+        speedText,
+        helmetText,
+      ];
+
+      return (title: title, text: summaryParts.join(' • '));
+    }
+
+    final title = (crashState == CrashState.impactSeen ||
+            crashState == CrashState.confirming)
+        ? '⚠️ Impact Check • SmartKavach'
+        : 'SmartKavach • Ride Guard Active';
+    final soloParts = <String>[
+      'Solo Ride',
+      speedText,
+      helmetConnected ? 'Helmet Connected' : 'Helmet Waiting',
+      if (emergencyContactCount > 0) '$emergencyContactCount SOS contacts',
+    ];
+    return (title: title, text: soloParts.join(' • '));
+  }
+
+  /// Updates the persistent notification with real-time ride & convoy summary.
+  static void updateStatusSummary({
+    required double speedKmh,
+    required bool helmetConnected,
+    Ride? activeRide,
+    CrashState crashState = CrashState.idle,
+    int emergencyContactCount = 0,
+  }) {
+    if (!Platform.isAndroid) return;
+    final summary = buildRideSummary(
+      speedKmh: speedKmh,
+      helmetConnected: helmetConnected,
+      activeRide: activeRide,
+      crashState: crashState,
+      emergencyContactCount: emergencyContactCount,
+    );
+    FlutterForegroundTask.sendDataToTask(
+      '${SmartKavachTaskHandler._notifPrefix}${summary.title}'
+      '${SmartKavachTaskHandler._notifSep}${summary.text}',
+    );
   }
 
   /// Updates notification text with real-time speed & status.

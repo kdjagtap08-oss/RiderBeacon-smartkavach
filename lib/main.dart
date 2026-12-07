@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'gyro.dart';
+import 'pages/account_page.dart';
+import 'pages/auth_onboarding_page.dart';
 import 'pages/group_ride_page.dart';
 import 'models/ride.dart' as ride_model;
 import 'services/ride_service.dart';
+import 'sos_service.dart';
 import 'crash_detector.dart';
 import 'crash_countdown_dialog.dart';
 import 'simulation_panel.dart';
@@ -11,7 +14,6 @@ import 'incident_log_service.dart';
 import 'incident_log_sheet.dart';
 import 'foreground_service_manager.dart';
 import 'ml_crash_classifier.dart';
-import 'package:another_telephony/telephony.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'firebase_options.dart';
@@ -20,7 +22,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:flutter_phone_direct_caller/flutter_phone_direct_caller.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'group_ride_model.dart';
@@ -242,7 +243,9 @@ class _ShellState extends State<Shell> {
   StreamSubscription<List<ConvoyMemberMetric>>? _convoySub;
   String? _lastAlertedCrashUserId;
   bool _isShowingCountdown = false;
+  bool _authInitialized = false;
   int tab = 0;
+  final GlobalKey<_HomePageState> _homePageKey = GlobalKey<_HomePageState>();
 
   @override
   void initState() {
@@ -251,9 +254,15 @@ class _ShellState extends State<Shell> {
     tracker.start();
     tracker.addListener(_syncLocation);
     rideService.addListener(_onRideUpdate);
+    helmet.addListener(_updateRideGuardNotification);
+    contacts.addListener(_updateRideGuardNotification);
     contacts.load();
     crashDetector.startHardwareFeed();
-    authService.init();
+    authService.init().then((_) {
+      if (mounted) {
+        setState(() => _authInitialized = true);
+      }
+    });
 
     tracker.addListener(_onTrackerUpdate);
     helmet.gyro.addListener(_onGyroUpdate);
@@ -261,6 +270,7 @@ class _ShellState extends State<Shell> {
 
     _convoySub = groupRideService.convoyMetricsStream.listen(_onConvoyMetricsUpdate);
     _initDeepLinks();
+    _updateRideGuardNotification();
   }
 
   void _initDeepLinks() {
@@ -274,14 +284,44 @@ class _ShellState extends State<Shell> {
   }
 
   Future<void> _handleDeepLink(Uri uri) async {
-    // Matches https://smartkavach.app/ride/{code} or smartkavach://ride/{code}
-    String? code;
-    if (uri.pathSegments.isNotEmpty) {
+    // Matches https://smartkavach.app/ride?code=XXXXXX, /ride/{code}, or smartkavach://ride/{code}
+    String? code = uri.queryParameters['code']?.trim().toUpperCase();
+    if ((code == null || code.isEmpty) && uri.pathSegments.isNotEmpty) {
       if (uri.pathSegments.first == 'ride' && uri.pathSegments.length >= 2) {
         code = uri.pathSegments[1].toUpperCase();
       } else if (uri.pathSegments.length == 1 && uri.host == 'ride') {
         code = uri.pathSegments[0].toUpperCase();
       }
+    }
+    if (code != null && code.length == 6) {
+      final user = authService.currentUser ?? await authService.init();
+      final pos = tracker.pos ?? const LatLng(19.0760, 72.8777);
+      final ok = await rideService.joinRide(
+        code: code,
+        memberName: user.displayName,
+        currentPos: pos,
+        source: pos,
+        destination: pos,
+        phone: user.phoneNumber,
+      );
+      if (!mounted) return;
+      if (ok) {
+        setState(() => tab = 2);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Joined Group Ride ($code) successfully!'),
+            backgroundColor: kGood,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(rideService.error ?? 'Could not join ride $code'),
+            backgroundColor: kSos,
+          ),
+        );
+      }
+      return;
     }
     if (code != null && code.length >= 4) {
       try {
@@ -315,6 +355,16 @@ class _ShellState extends State<Shell> {
     }
   }
 
+  void _updateRideGuardNotification() {
+    ForegroundServiceManager.updateStatusSummary(
+      speedKmh: tracker.speed,
+      helmetConnected: helmet.connected,
+      activeRide: rideService.activeRide,
+      crashState: crashDetector.state,
+      emergencyContactCount: contacts.numbers.length,
+    );
+  }
+
   void _onTrackerUpdate() {
     crashDetector.feedGpsSpeed(tracker.speed);
     if (tracker.pos != null && groupRideService.currentRide != null) {
@@ -323,8 +373,7 @@ class _ShellState extends State<Shell> {
         speedKmh: tracker.speed,
       );
     }
-    ForegroundServiceManager.updateNotification(
-        'Speed: ${tracker.speed.toStringAsFixed(1)} km/h • Helmet: ${helmet.connected ? "Connected" : "Disconnected"}');
+    _updateRideGuardNotification();
   }
 
   void _onGyroUpdate() {
@@ -359,6 +408,7 @@ class _ShellState extends State<Shell> {
   }
 
   void _onCrashUpdate() {
+    _updateRideGuardNotification();
     if (crashDetector.state == CrashState.alertTriggered && !_isShowingCountdown) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted &&
@@ -473,18 +523,26 @@ class _ShellState extends State<Shell> {
     final msg = ScaffoldMessenger.of(context);
     if (contacts.numbers.isEmpty) return;
 
-    final sms = Telephony.instance;
     const text =
         "SmartKavach Update: I had a minor slide with my bike, but I am completely unhurt and safe! No assistance needed.";
-    if (await sms.requestSmsPermissions ?? false) {
-      for (final n in contacts.numbers) {
-        try {
-          await sms.sendSms(to: n, message: text);
-        } catch (_) {}
-      }
-      IncidentLogService.updateLatestFeedback('Minor fall (unhurt)', reassuranceSent: true);
+    final outcome = await SosService.dispatch(
+      numbers: contacts.numbers,
+      lastKnownPos: tracker.pos,
+      customMessage: text,
+      directCall: (_) async => true,
+      dialerFallback: (_) async => false,
+    );
+    if (outcome.smsSentCount > 0) {
+      IncidentLogService.updateLatestFeedback('Minor fall (unhurt)',
+          reassuranceSent: true);
       msg.showSnackBar(
-        const SnackBar(content: Text("'I'm Safe' reassurance text sent to contacts")),
+        const SnackBar(
+            content: Text("'I'm Safe' reassurance text sent to contacts")),
+      );
+    } else {
+      msg.showSnackBar(
+        const SnackBar(
+            content: Text('SMS permission denied for reassurance text')),
       );
     }
   }
@@ -494,6 +552,7 @@ class _ShellState extends State<Shell> {
   final Map<String, ride_model.RiderStatus> _lastMemberStatuses = {};
 
   void _onRideUpdate() {
+    _updateRideGuardNotification();
     final ride = rideService.activeRide;
     if (ride == null) {
       _lastMemberStatuses.clear();
@@ -513,25 +572,54 @@ class _ShellState extends State<Shell> {
               children: [
                 Icon(Icons.warning_amber_rounded, color: kSos),
                 SizedBox(width: 8),
-                Text('Emergency Alert'),
+                Flexible(
+                  child: Text(
+                    'Emergency Alert',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
             content: Text(
-              '${m.name} has triggered an emergency! Check the Group map for their location.',
+              '${m.name} has triggered an emergency! Focus on the map, navigate, or call them immediately.',
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: const Text('Dismiss'),
               ),
-              FilledButton(
+              TextButton.icon(
                 onPressed: () {
                   Navigator.of(ctx).pop();
-                  setState(() => tab = 2);
+                  setState(() => tab = 0);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    _homePageKey.currentState
+                        ?.focusOnPosition(m.position, m.name);
+                  });
                 },
-                style: FilledButton.styleFrom(backgroundColor: kSos),
-                child: const Text('View on Group Map'),
+                icon: const Icon(Icons.center_focus_strong, size: 16),
+                label: const Text('Focus Map'),
               ),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  SosService.openDirectionsTo(m.position);
+                },
+                icon: const Icon(Icons.directions, size: 16),
+                label: const Text('Directions'),
+              ),
+              if (m.phone != null && m.phone!.isNotEmpty)
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    SosService.callRidemate(m.phone!);
+                  },
+                  style: FilledButton.styleFrom(backgroundColor: kGood),
+                  icon: const Icon(Icons.call, size: 16, color: Colors.black),
+                  label: const Text('Call',
+                      style: TextStyle(color: Colors.black)),
+                ),
             ],
           ),
         );
@@ -557,6 +645,8 @@ class _ShellState extends State<Shell> {
 
     tracker.removeListener(_syncLocation);
     rideService.removeListener(_onRideUpdate);
+    helmet.removeListener(_updateRideGuardNotification);
+    contacts.removeListener(_updateRideGuardNotification);
     tracker.dispose();
     helmet.dispose();
     contacts.dispose();
@@ -568,40 +658,93 @@ class _ShellState extends State<Shell> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        body: SafeArea(
-          child: IndexedStack(index: tab, children: [
-            HomePage(
-                t: tracker,
-                h: helmet,
-                contacts: contacts,
-                crash: crashDetector,
-                auth: authService,
-                groupRide: groupRideService,
-                openHelmet: () => setState(() => tab = 1),
-                onSosTriggered: () =>
-                    rideService.updateStatus(ride_model.RiderStatus.emergency)),
-            HelmetPage(h: helmet),
-            ListenableBuilder(
-              listenable: tracker,
-              builder: (context, _) => GroupRidePage(
-                rideService: rideService,
-                currentPos: tracker.pos,
+  Widget build(BuildContext context) {
+    if (!_authInitialized) {
+      return const Scaffold(
+        backgroundColor: kBg,
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'SmartKavach',
+                style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
               ),
-            ),
-          ]),
-        ),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: tab,
-          onDestinationSelected: (i) => setState(() => tab = i),
-          destinations: const [
-            NavigationDestination(icon: Icon(Icons.speed), label: 'Ride'),
-            NavigationDestination(
-                icon: Icon(Icons.sports_motorsports), label: 'Helmet'),
-            NavigationDestination(icon: Icon(Icons.groups), label: 'Group'),
-          ],
+              SizedBox(height: 16),
+              CircularProgressIndicator(color: kAccent),
+            ],
+          ),
         ),
       );
+    }
+
+    if (!authService.hasRegisteredAccount) {
+      return AuthOnboardingPage(
+        authService: authService,
+        onAuthenticated: (_) {
+          if (mounted) setState(() {});
+        },
+      );
+    }
+
+    return Scaffold(
+      body: SafeArea(
+        child: IndexedStack(index: tab, children: [
+          HomePage(
+              key: _homePageKey,
+              t: tracker,
+              h: helmet,
+              contacts: contacts,
+              crash: crashDetector,
+              auth: authService,
+              groupRide: groupRideService,
+              rideService: rideService,
+              openHelmet: () => setState(() => tab = 1),
+              openGroup: () => setState(() => tab = 2),
+              openAccount: () => setState(() => tab = 3),
+              onSignOut: () async {
+                await authService.signOut();
+                if (mounted) setState(() => tab = 0);
+              },
+              onSosTriggered: () =>
+                  rideService.updateStatus(ride_model.RiderStatus.emergency)),
+          HelmetPage(h: helmet),
+          ListenableBuilder(
+            listenable: tracker,
+            builder: (context, _) => GroupRidePage(
+              rideService: rideService,
+              currentPos: tracker.pos,
+              authService: authService,
+            ),
+          ),
+          AccountPage(
+            authService: authService,
+            rideService: rideService,
+            onOpenSosSettings: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => SosSettingsPage(contacts: contacts),
+              ),
+            ),
+            onSignedOut: () {
+              if (mounted) setState(() => tab = 0);
+            },
+          ),
+        ]),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: tab,
+        onDestinationSelected: (i) => setState(() => tab = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.speed), label: 'Ride'),
+          NavigationDestination(
+              icon: Icon(Icons.sports_motorsports), label: 'Helmet'),
+          NavigationDestination(icon: Icon(Icons.groups), label: 'Group'),
+          NavigationDestination(
+              icon: Icon(Icons.account_circle), label: 'Account'),
+        ],
+      ),
+    );
+  }
 }
 
 class Panel extends StatelessWidget {
@@ -627,48 +770,14 @@ Future<void> sendSosAlert({
   bool isAutoCrashTrigger = false,
   VoidCallback? onSosTriggered,
 }) async {
-  HapticFeedback.heavyImpact();
-  onSosTriggered?.call();
   final msg = ScaffoldMessenger.of(context);
-  if (contacts.numbers.isEmpty) {
-    msg.showSnackBar(const SnackBar(
-        content: Text('Add an emergency contact in SOS settings first')));
-    return;
-  }
-
-  // 1) Location: last GPS fix, or try to get a fresh one.
-  LatLng? here = tracker.pos;
-  if (here == null) {
-    try {
-      final p = await Geolocator.getCurrentPosition(
-          locationSettings:
-              const LocationSettings(timeLimit: Duration(seconds: 8)));
-      here = LatLng(p.latitude, p.longitude);
-    } catch (_) {}
-  }
-  final where = here == null
-      ? 'Location unavailable.'
-      : 'https://maps.google.com/?q=${here.latitude.toStringAsFixed(5)},${here.longitude.toStringAsFixed(5)}';
-  final prefix = isAutoCrashTrigger ? 'CRASH DETECTED!' : 'SOS!';
-  final text = '$prefix I need help. My location: $where';
-
-  // 2) SMS to every contact
-  final sms = Telephony.instance;
-  if (await sms.requestSmsPermissions ?? false) {
-    for (final n in contacts.numbers) {
-      try {
-        await sms.sendSms(to: n, message: text);
-      } catch (_) {}
-    }
-    msg.showSnackBar(SnackBar(
-        content: Text('SOS sent to ${contacts.numbers.length} contact(s)')));
-  } else {
-    msg.showSnackBar(
-        const SnackBar(content: Text('SMS permission denied, calling only')));
-  }
-
-  // 3) Call the first contact.
-  await FlutterPhoneDirectCaller.callNumber(contacts.numbers.first);
+  final outcome = await SosService.dispatch(
+    numbers: contacts.numbers,
+    lastKnownPos: tracker.pos,
+    isAutoCrashTrigger: isAutoCrashTrigger,
+    onSosTriggered: onSosTriggered,
+  );
+  msg.showSnackBar(SnackBar(content: Text(outcome.statusMessage)));
 }
 
 // ───────────────────────── Ride tab ─────────────────────────
@@ -685,6 +794,10 @@ class HomePage extends StatefulWidget {
     required this.openHelmet,
     this.auth,
     this.groupRide,
+    this.rideService,
+    this.openGroup,
+    this.openAccount,
+    this.onSignOut,
     this.onSosTriggered,
   });
 
@@ -695,6 +808,10 @@ class HomePage extends StatefulWidget {
   final VoidCallback openHelmet;
   final AuthService? auth;
   final GroupRideService? groupRide;
+  final RideService? rideService;
+  final VoidCallback? openGroup;
+  final VoidCallback? openAccount;
+  final Future<void> Function()? onSignOut;
   final VoidCallback? onSosTriggered;
 
   @override
@@ -709,6 +826,7 @@ class _HomePageState extends State<HomePage> {
   String? _lastRouteRideCode;
   LatLng? _lastDestinationLocation;
   StreamSubscription<GroupRide?>? _rideSub;
+  final GlobalKey _mapSectionKey = GlobalKey();
 
   @override
   void initState() {
@@ -951,74 +1069,535 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    _checkAndFetchRoutes();
-    return ListenableBuilder(
-        listenable: Listenable.merge([widget.t, widget.h, widget.contacts]),
-        builder: (context, _) => ListView(
-          padding: const EdgeInsets.all(16),
+  Color _rideStatusColor(ride_model.RiderStatus s) {
+    switch (s) {
+      case ride_model.RiderStatus.riding:
+        return kGood;
+      case ride_model.RiderStatus.onBreak:
+        return const Color(0xFFF7B801);
+      case ride_model.RiderStatus.mechanical:
+        return kAccent;
+      case ride_model.RiderStatus.emergency:
+        return kSos;
+    }
+  }
+
+  IconData _rideStatusIcon(ride_model.RiderStatus s) {
+    switch (s) {
+      case ride_model.RiderStatus.riding:
+        return Icons.two_wheeler;
+      case ride_model.RiderStatus.onBreak:
+        return Icons.coffee;
+      case ride_model.RiderStatus.mechanical:
+        return Icons.build;
+      case ride_model.RiderStatus.emergency:
+        return Icons.warning_amber_rounded;
+    }
+  }
+
+  String _formatMemberDistance(ride_model.RideMember m) {
+    final pos = widget.t.pos;
+    if (pos == null) return m.status.label;
+    final meters = ConvoyCalculator.distanceBetween(pos, m.position);
+    final distLabel = meters >= 1000
+        ? '${(meters / 1000).toStringAsFixed(1)} km'
+        : '${meters.round()} m';
+    return '$distLabel away • ${m.status.label}';
+  }
+
+  void _scrollToMapSection() {
+    final mapCtx = _mapSectionKey.currentContext;
+    if (mapCtx != null) {
+      Scrollable.ensureVisible(
+        mapCtx,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOut,
+        alignment: 0.08,
+      );
+    }
+  }
+
+  void focusOnPosition(LatLng pos, String label) {
+    _scrollToMapSection();
+    widget.t.moveToLocation(pos, zoom: 17);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Focused map on $label'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _focusOnMember(ride_model.RideMember m) =>
+      focusOnPosition(m.position, m.name);
+
+  Future<void> _callRidemate(ride_model.RideMember m) async {
+    if (m.phone == null || m.phone!.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No phone number saved for ${m.name}')),
+      );
+      return;
+    }
+    final ok = await SosService.callRidemate(m.phone!);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to place call to ${m.phone}')),
+      );
+    }
+  }
+
+  void _showRidemateQuickActions(ride_model.RideMember m) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: kCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('SmartKavach',
-                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-                TextButton.icon(
-                  onPressed: () => showModalBottomSheet(
-                    context: context,
-                    isScrollControlled: true,
-                    backgroundColor: Colors.transparent,
-                    builder: (_) => const IncidentLogSheet(),
-                  ),
-                  icon: const Icon(Icons.history, size: 16, color: Color(0xFF3DDC97)),
-                  label: const Text('Ride Log',
-                      style: TextStyle(color: Color(0xFF3DDC97), fontSize: 13, fontWeight: FontWeight.w600)),
-                  style: TextButton.styleFrom(
-                    backgroundColor: kCard,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                CircleAvatar(
+                  backgroundColor:
+                      _rideStatusColor(m.status).withValues(alpha: 0.2),
+                  child: Icon(_rideStatusIcon(m.status),
+                      color: _rideStatusColor(m.status)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${m.name} (${m.role})',
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        _formatMemberDistance(m),
+                        style: TextStyle(
+                            color: _rideStatusColor(m.status), fontSize: 12),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _focusOnMember(m);
+                    },
+                    icon: const Icon(Icons.center_focus_strong, size: 18),
+                    label: const Text('Focus'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: kAccent),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      SosService.openDirectionsTo(m.position);
+                    },
+                    icon: const Icon(Icons.directions, size: 18),
+                    label: const Text('Directions'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kGood,
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _callRidemate(m);
+                    },
+                    icon: const Icon(Icons.call, size: 18),
+                    label: const Text('Call'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showAccountSheet() {
+    final user = widget.auth?.currentUser;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: kCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const CircleAvatar(
+                  backgroundColor: Color(0x33FF6B2C),
+                  child: Icon(Icons.person, color: kAccent),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        user?.displayName ?? 'Rider',
+                        style: const TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        user?.phoneNumber?.isNotEmpty == true
+                            ? user!.phoneNumber!
+                            : 'No mobile number set',
+                        style: const TextStyle(
+                            color: Colors.white60, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (widget.onSignOut != null)
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: kSos,
+                    side: const BorderSide(color: kSos),
+                  ),
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    await widget.onSignOut!();
+                  },
+                  icon: const Icon(Icons.logout, size: 18),
+                  label: const Text('Sign Out / Switch Account'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFirebaseActiveRideCard(
+    BuildContext context,
+    RideService rs,
+    ride_model.Ride ride,
+  ) {
+    final members = ride.members.values.toList();
+    final myId = rs.currentMemberId;
+    final leader = ride.members[ride.leaderId];
+    final destName = leader?.destName;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF19232F),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: kGood.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.groups, color: kGood, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      ride.name,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                        color: Colors.white,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      'Code: ${ride.code} • ${members.length} rider(s)'
+                      '${destName != null && destName.isNotEmpty ? " • To: $destName" : ""}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: kGood,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Share Ride Invite',
+                icon: const Icon(Icons.share, size: 17, color: kGood),
+                visualDensity: VisualDensity.compact,
+                constraints:
+                    const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                onPressed: () =>
+                    RideService.shareRideInvite(ride, viaWhatsApp: true),
+              ),
+              IconButton(
+                tooltip: 'Copy Ride Code',
+                icon: const Icon(Icons.copy, size: 16, color: Colors.white70),
+                visualDensity: VisualDensity.compact,
+                constraints:
+                    const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: ride.code));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Copied ride code ${ride.code}')),
+                  );
+                },
+              ),
+              if (widget.openGroup != null)
+                TextButton(
+                  onPressed: widget.openGroup,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size(0, 32),
+                  ),
+                  child: const Text('Manage'),
+                ),
+            ],
+          ),
+          const Divider(color: Colors.white12, height: 16),
+          for (final m in members) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 15,
+                    backgroundColor:
+                        _rideStatusColor(m.status).withValues(alpha: 0.2),
+                    child: Icon(
+                      _rideStatusIcon(m.status),
+                      size: 15,
+                      color: _rideStatusColor(m.status),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          m.id == myId ? '${m.name} (You)' : m.name,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          _formatMemberDistance(m),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: _rideStatusColor(m.status),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Focus on ${m.name}',
+                    icon: const Icon(Icons.center_focus_strong,
+                        size: 18, color: Color(0xFF4EA8DE)),
+                    visualDensity: VisualDensity.compact,
+                    constraints:
+                        const BoxConstraints(minWidth: 32, minHeight: 32),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => _focusOnMember(m),
+                  ),
+                  if (m.id != myId) ...[
+                    IconButton(
+                      tooltip: 'Directions to ${m.name}',
+                      icon: const Icon(Icons.directions,
+                          size: 18, color: kAccent),
+                      visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      padding: EdgeInsets.zero,
+                      onPressed: () => SosService.openDirectionsTo(m.position),
+                    ),
+                    IconButton(
+                      tooltip: 'Call ${m.name}',
+                      icon: Icon(
+                        Icons.call,
+                        size: 18,
+                        color: (m.phone != null && m.phone!.isNotEmpty)
+                            ? kGood
+                            : Colors.white24,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      padding: EdgeInsets.zero,
+                      onPressed: () => _callRidemate(m),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _checkAndFetchRoutes();
+    return ListenableBuilder(
+        listenable: Listenable.merge([
+          widget.t,
+          widget.h,
+          widget.contacts,
+          if (widget.rideService != null) widget.rideService!,
+        ]),
+        builder: (context, _) {
+          final activeFirebaseRide = widget.rideService?.activeRide;
+          return SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Flexible(
+                  child: Text(
+                    'SmartKavach',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.auth != null)
+                      IconButton(
+                        tooltip: 'Rider Account',
+                        onPressed: widget.openAccount ?? _showAccountSheet,
+                        icon: const Icon(Icons.account_circle,
+                            color: kAccent, size: 24),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    TextButton.icon(
+                      onPressed: () => showModalBottomSheet(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Colors.transparent,
+                        builder: (_) => const IncidentLogSheet(),
+                      ),
+                      icon: const Icon(Icons.history,
+                          size: 16, color: Color(0xFF3DDC97)),
+                      label: const Text('Ride Log',
+                          style: TextStyle(
+                              color: Color(0xFF3DDC97),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600)),
+                      style: TextButton.styleFrom(
+                        backgroundColor: kCard,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20)),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
             const SizedBox(height: 12),
-            Row(children: [
-              InkWell(
-                borderRadius: BorderRadius.circular(20),
-                onTap: widget.openHelmet,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                      color: kCard, borderRadius: BorderRadius.circular(20)),
-                  child: Row(children: [
-                    Icon(Icons.circle,
-                        size: 10, color: widget.h.connected ? kGood : Colors.white38),
-                    const SizedBox(width: 8),
-                    Text(widget.h.connected ? 'Helmet connected' : 'Connect helmet',
-                        style: const TextStyle(fontSize: 13)),
-                  ]),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: widget.openHelmet,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                        color: kCard, borderRadius: BorderRadius.circular(20)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.circle,
+                            size: 10,
+                            color: widget.h.connected ? kGood : Colors.white38),
+                        const SizedBox(width: 8),
+                        Text(
+                            widget.h.connected
+                                ? 'Helmet connected'
+                                : 'Connect helmet',
+                            style: const TextStyle(fontSize: 13)),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              InkWell(
-                borderRadius: BorderRadius.circular(20),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => SosSettingsPage(contacts: widget.contacts))),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                      color: kCard, borderRadius: BorderRadius.circular(20)),
-                  child: const Row(children: [
-                    Icon(Icons.settings, size: 14, color: kAccent),
-                    SizedBox(width: 8),
-                    Text('SOS settings', style: TextStyle(fontSize: 13)),
-                  ]),
+                InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) =>
+                          SosSettingsPage(contacts: widget.contacts))),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                        color: kCard, borderRadius: BorderRadius.circular(20)),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.settings, size: 14, color: kAccent),
+                        SizedBox(width: 8),
+                        Text('SOS settings', style: TextStyle(fontSize: 13)),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ]),
+              ],
+            ),
+            if (activeFirebaseRide != null && widget.rideService != null) ...[
+              const SizedBox(height: 12),
+              _buildFirebaseActiveRideCard(
+                  context, widget.rideService!, activeFirebaseRide),
+            ],
             if (widget.groupRide != null) ...[
               const SizedBox(height: 12),
               StreamBuilder<GroupRide?>(
@@ -1116,6 +1695,7 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 16),
             Panel(
+              key: _mapSectionKey,
               pad: EdgeInsets.zero,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(20),
@@ -1242,6 +1822,51 @@ class _HomePageState extends State<HomePage> {
                                     color: kAccent, size: 36),
                               ),
                             ]),
+                          if (activeFirebaseRide != null)
+                            MarkerLayer(
+                              markers: [
+                                for (final m in activeFirebaseRide.members.values)
+                                  if (m.id != widget.rideService?.currentMemberId)
+                                    Marker(
+                                      point: m.position,
+                                      width: 110,
+                                      height: 56,
+                                      child: GestureDetector(
+                                        onTap: () => _showRidemateQuickActions(m),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                  horizontal: 7, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: kCard,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                    color: _rideStatusColor(
+                                                        m.status)),
+                                              ),
+                                              child: Text(
+                                                m.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700),
+                                              ),
+                                            ),
+                                            Icon(
+                                              _rideStatusIcon(m.status),
+                                              color: _rideStatusColor(m.status),
+                                              size: 24,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                              ],
+                            ),
                           if (widget.groupRide != null)
                             StreamBuilder<List<ConvoyMemberMetric>>(
                               stream: widget.groupRide!.convoyMetricsStream,
@@ -1344,7 +1969,42 @@ class _HomePageState extends State<HomePage> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (widget.groupRide != null && widget.groupRide!.currentRide != null)
+                            if (activeFirebaseRide != null)
+                              GestureDetector(
+                                onTap: () {
+                                  final pts = <LatLng>[];
+                                  if (widget.t.pos != null) pts.add(widget.t.pos!);
+                                  for (final m
+                                      in activeFirebaseRide.members.values) {
+                                    pts.add(m.position);
+                                  }
+                                  widget.t.fitBounds(pts);
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 5),
+                                  margin: const EdgeInsets.only(right: 6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF1E2530),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: Colors.white24),
+                                  ),
+                                  child: const Row(
+                                    children: [
+                                      Icon(Icons.zoom_out_map,
+                                          size: 13, color: Colors.white),
+                                      SizedBox(width: 4),
+                                      Text('Fit Ride',
+                                          style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: Colors.white)),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else if (widget.groupRide != null &&
+                                widget.groupRide!.currentRide != null)
                               GestureDetector(
                                 onTap: () {
                                   final allPoints = <LatLng>[];
@@ -1414,7 +2074,17 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(height: 16),
                 GyroPanel(g: widget.h.gyro),
                 const SizedBox(height: 16),
-                SimulationPanel(detector: widget.crash),
+                SimulationPanel(
+                  detector: widget.crash,
+                  onSimulateRidemateCrash: (widget.rideService == null ||
+                          activeFirebaseRide == null)
+                      ? null
+                      : () {
+                          widget.rideService!.simulateDemoRidemateCrash(
+                            currentPos: widget.t.pos,
+                          );
+                        },
+                ),
                 if (widget.groupRide != null && widget.groupRide!.currentRide != null) ...[
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
@@ -1461,6 +2131,8 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
         ),
+        );
+        },
       );
   }
 }
