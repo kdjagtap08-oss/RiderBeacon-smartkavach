@@ -72,6 +72,7 @@ class CrashDetector extends ChangeNotifier {
   Map<RideEventClass, double>? lastMlProbabilities;
 
   StreamSubscription<AccelerometerEvent>? _accelSub;
+  StreamSubscription<GyroscopeEvent>? _gyroSub;
   Timer? _speedCheckTimer;
   Timer? _stillnessTimer;
   Timer? _cooldownTimer;
@@ -102,12 +103,26 @@ class CrashDetector extends ChangeNotifier {
       if (isSimulationActive) return;
       feedAccelerometer(event.x, event.y, event.z);
     });
+
+    _gyroSub = gyroscopeEventStream(
+      samplingPeriod: SensorInterval.gameInterval,
+    ).listen((event) {
+      if (isSimulationActive) return;
+      const radToDeg = 180.0 / pi;
+      feedHelmetGyro(
+        event.x * radToDeg,
+        event.y * radToDeg,
+        event.z * radToDeg,
+      );
+    });
   }
 
   /// Stops listening to physical phone hardware sensors.
   void stopHardwareFeed() {
     _accelSub?.cancel();
     _accelSub = null;
+    _gyroSub?.cancel();
+    _gyroSub = null;
     _isLiveHardwareEnabled = false;
   }
 

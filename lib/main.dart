@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'gyro.dart';
 import 'pages/group_ride_page.dart';
+import 'models/ride.dart' as ride_model;
 import 'services/ride_service.dart';
 import 'crash_detector.dart';
 import 'crash_countdown_dialog.dart';
@@ -250,6 +251,7 @@ class _ShellState extends State<Shell> {
     ForegroundServiceManager.startService();
     tracker.start();
     tracker.addListener(_syncLocation);
+    rideService.addListener(_onRideUpdate);
     contacts.load();
     crashDetector.startHardwareFeed();
     authService.init();
@@ -434,6 +436,8 @@ class _ShellState extends State<Shell> {
             tracker: tracker,
             contacts: contacts,
             isAutoCrashTrigger: true,
+            onSosTriggered: () =>
+                rideService.updateStatus(ride_model.RiderStatus.emergency),
           );
         },
       ),
@@ -488,6 +492,54 @@ class _ShellState extends State<Shell> {
 
   final rideService = RideService();
 
+  final Map<String, ride_model.RiderStatus> _lastMemberStatuses = {};
+
+  void _onRideUpdate() {
+    final ride = rideService.activeRide;
+    if (ride == null) {
+      _lastMemberStatuses.clear();
+      return;
+    }
+    for (final m in ride.members.values) {
+      final prev = _lastMemberStatuses[m.id];
+      _lastMemberStatuses[m.id] = m.status;
+      if (m.id != rideService.currentMemberId &&
+          m.status == ride_model.RiderStatus.emergency &&
+          prev != ride_model.RiderStatus.emergency &&
+          mounted) {
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: kSos),
+                SizedBox(width: 8),
+                Text('Emergency Alert'),
+              ],
+            ),
+            content: Text(
+              '${m.name} has triggered an emergency! Check the Group map for their location.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Dismiss'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  setState(() => tab = 2);
+                },
+                style: FilledButton.styleFrom(backgroundColor: kSos),
+                child: const Text('View on Group Map'),
+              ),
+            ],
+          ),
+        );
+      }
+    }
+  }
+
   void _syncLocation() {
     final pos = tracker.pos;
     if (pos != null) {
@@ -505,6 +557,7 @@ class _ShellState extends State<Shell> {
     crashDetector.removeListener(_onCrashUpdate);
 
     tracker.removeListener(_syncLocation);
+    rideService.removeListener(_onRideUpdate);
     tracker.dispose();
     helmet.dispose();
     contacts.dispose();
@@ -526,7 +579,9 @@ class _ShellState extends State<Shell> {
                 crash: crashDetector,
                 auth: authService,
                 groupRide: groupRideService,
-                openHelmet: () => setState(() => tab = 1)),
+                openHelmet: () => setState(() => tab = 1),
+                onSosTriggered: () =>
+                    rideService.updateStatus(ride_model.RiderStatus.emergency)),
             HelmetPage(h: helmet),
             ListenableBuilder(
               listenable: tracker,
@@ -571,8 +626,10 @@ Future<void> sendSosAlert({
   required Tracker tracker,
   required Contacts contacts,
   bool isAutoCrashTrigger = false,
+  VoidCallback? onSosTriggered,
 }) async {
   HapticFeedback.heavyImpact();
+  onSosTriggered?.call();
   final msg = ScaffoldMessenger.of(context);
   if (contacts.numbers.isEmpty) {
     msg.showSnackBar(const SnackBar(
@@ -629,6 +686,7 @@ class HomePage extends StatefulWidget {
     required this.openHelmet,
     this.auth,
     this.groupRide,
+    this.onSosTriggered,
   });
 
   final Tracker t;
@@ -638,6 +696,7 @@ class HomePage extends StatefulWidget {
   final VoidCallback openHelmet;
   final AuthService? auth;
   final GroupRideService? groupRide;
+  final VoidCallback? onSosTriggered;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -1400,6 +1459,7 @@ class _HomePageState extends State<HomePage> {
                 context: context,
                 tracker: widget.t,
                 contacts: widget.contacts,
+                onSosTriggered: widget.onSosTriggered,
               ),
               child: Container(
                 height: 76,

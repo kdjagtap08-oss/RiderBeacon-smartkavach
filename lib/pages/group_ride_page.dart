@@ -22,7 +22,7 @@ const _kRouteColors = [
   Color(0xFFC77DFF),
 ];
 
-enum _LobbyMode { landing, create, join, search }
+enum _LobbyMode { landing, create, join, search, myRide }
 
 class GroupRidePage extends StatefulWidget {
   const GroupRidePage({
@@ -40,6 +40,7 @@ class GroupRidePage extends StatefulWidget {
 
 class _GroupRidePageState extends State<GroupRidePage> {
   _LobbyMode _mode = _LobbyMode.landing;
+  bool _viewingActiveRide = true;
 
   // Join state
   final _codeCtrl = TextEditingController();
@@ -111,11 +112,18 @@ class _GroupRidePageState extends State<GroupRidePage> {
     }
   }
 
-  Future<GeocodingResult?> _pickLocation() async {
+  Future<GeocodingResult?> _pickLocation({
+    String title = 'Choose Destination',
+    String confirmLabel = 'Confirm destination',
+  }) async {
     final center = widget.currentPos ?? const LatLng(20.5937, 78.9629);
     return Navigator.of(context).push<GeocodingResult>(
       MaterialPageRoute(
-        builder: (_) => DestinationPickerPage(initialCenter: center),
+        builder: (_) => DestinationPickerPage(
+          initialCenter: center,
+          title: title,
+          confirmLabel: confirmLabel,
+        ),
       ),
     );
   }
@@ -169,13 +177,117 @@ class _GroupRidePageState extends State<GroupRidePage> {
     }
   }
 
+  List<Polyline> _buildMergedPolylines(
+    List<RideMember> members,
+    String leaderId,
+  ) {
+    final polylines = <Polyline>[];
+    RideMember? leader;
+    for (final m in members) {
+      if (m.id == leaderId) {
+        leader = m;
+        break;
+      }
+    }
+
+    final leaderPoints =
+        leader != null ? _routeCache[_routeKey(leader)]?.points : null;
+    final leaderSet = <String>{};
+    if (leaderPoints != null) {
+      for (final p in leaderPoints) {
+        leaderSet.add(
+          '${p.latitude.toStringAsFixed(4)},${p.longitude.toStringAsFixed(4)}',
+        );
+      }
+    }
+
+    var colorIdx = 1;
+    for (final m in members) {
+      if (m.id == leaderId) continue;
+      final pts = _routeCache[_routeKey(m)]?.points;
+      if (pts == null || pts.length < 2) continue;
+
+      final color = _kRouteColors[colorIdx % _kRouteColors.length];
+      colorIdx++;
+
+      if (leaderSet.isEmpty) {
+        polylines.add(Polyline(
+          points: pts,
+          strokeWidth: 5.0,
+          borderStrokeWidth: 2.0,
+          borderColor: Colors.black54,
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
+          color: color,
+        ));
+        continue;
+      }
+
+      var segment = <LatLng>[];
+      for (final p in pts) {
+        final key =
+            '${p.latitude.toStringAsFixed(4)},${p.longitude.toStringAsFixed(4)}';
+        if (leaderSet.contains(key)) {
+          if (segment.isNotEmpty) {
+            segment.add(p);
+            if (segment.length >= 2) {
+              polylines.add(
+                Polyline(
+                  points: segment,
+                  strokeWidth: 5.0,
+                  borderStrokeWidth: 2.0,
+                  borderColor: Colors.black54,
+                  strokeCap: StrokeCap.round,
+                  strokeJoin: StrokeJoin.round,
+                  color: color,
+                ),
+              );
+            }
+            segment = [];
+          }
+        } else {
+          segment.add(p);
+        }
+      }
+      if (segment.length >= 2) {
+        polylines.add(
+          Polyline(
+            points: segment,
+            strokeWidth: 5.0,
+            borderStrokeWidth: 2.0,
+            borderColor: Colors.black54,
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
+            color: color,
+          ),
+        );
+      }
+    }
+
+    if (leaderPoints != null && leaderPoints.length >= 2) {
+      polylines.add(
+        Polyline(
+          points: leaderPoints,
+          strokeWidth: 5.5,
+          borderStrokeWidth: 2.0,
+          borderColor: Colors.black54,
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
+          color: _kRouteColors[0],
+        ),
+      );
+    }
+
+    return polylines;
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.rideService,
       builder: (context, _) {
         final ride = widget.rideService.activeRide;
-        if (ride != null) {
+        if (ride != null && _viewingActiveRide) {
           return _buildActiveRide(context, ride);
         }
         switch (_mode) {
@@ -187,6 +299,8 @@ class _GroupRidePageState extends State<GroupRidePage> {
             return _buildJoinRide(context);
           case _LobbyMode.search:
             return _buildSearchRide(context);
+          case _LobbyMode.myRide:
+            return _buildMyRide(context);
         }
       },
     );
@@ -325,6 +439,111 @@ class _GroupRidePageState extends State<GroupRidePage> {
             ),
           ),
         ),
+        const SizedBox(height: 16),
+        InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: () => setState(() => _mode = _LobbyMode.myRide),
+          child: _card(
+            child: const Row(
+              children: [
+                CircleAvatar(
+                  radius: 26,
+                  backgroundColor: Color(0x33C77DFF),
+                  child: Icon(Icons.two_wheeler,
+                      color: Color(0xFFC77DFF), size: 28),
+                ),
+                SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'My Ride',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        'View the ride you have joined or created',
+                        style: TextStyle(color: Colors.white54, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMyRide(BuildContext context) {
+    final rs = widget.rideService;
+    final ride = rs.activeRide;
+    final isLeader =
+        ride != null && rs.currentMemberId == ride.leaderId;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => setState(() => _mode = _LobbyMode.landing),
+            ),
+            const Text(
+              'My Ride',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (ride == null)
+          _card(
+            child: const Text(
+              "You haven't joined or created any ride yet.",
+              style: TextStyle(color: Colors.white54),
+            ),
+          )
+        else
+          _card(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  ride.name,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Code: ${ride.code}  •  ${isLeader ? "Leader" : "Member"}  •  ${ride.members.length} rider(s)',
+                  style: const TextStyle(
+                    color: _kAccent,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () =>
+                        setState(() => _viewingActiveRide = true),
+                    icon: const Icon(Icons.map),
+                    label: const Text('Open Ride'),
+                  ),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -539,6 +758,7 @@ class _GroupRidePageState extends State<GroupRidePage> {
                   onPressed: canCreate
                       ? () {
                           final pos = widget.currentPos!;
+                          setState(() => _viewingActiveRide = true);
                           rs.createRide(
                             rideName: _rideNameCtrl.text,
                             leaderName: _createNameCtrl.text,
@@ -562,11 +782,12 @@ class _GroupRidePageState extends State<GroupRidePage> {
 
   Widget _buildJoinRide(BuildContext context) {
     final rs = widget.rideService;
+    final needsGps = _joinUseCurrentLoc;
     final hasGps = widget.currentPos != null;
     final LatLng? selectedSource =
         _joinUseCurrentLoc ? widget.currentPos : _joinSource?.point;
     final canJoin = !rs.loading &&
-        hasGps &&
+        (!needsGps || hasGps) &&
         _nameCtrl.text.trim().isNotEmpty &&
         _codeCtrl.text.trim().length == 6 &&
         selectedSource != null;
@@ -642,7 +863,10 @@ class _GroupRidePageState extends State<GroupRidePage> {
                     label: const Text('Choose on map / search'),
                     avatar: const Icon(Icons.map, size: 16),
                     onSelected: (_) async {
-                      final picked = await _pickLocation();
+                      final picked = await _pickLocation(
+                        title: 'Choose Starting Location',
+                        confirmLabel: 'Confirm starting location',
+                      );
                       if (picked != null && mounted) {
                         setState(() {
                           _joinUseCurrentLoc = false;
@@ -664,7 +888,7 @@ class _GroupRidePageState extends State<GroupRidePage> {
                   ),
                 ),
               const SizedBox(height: 16),
-              if (!hasGps)
+              if (needsGps && !hasGps)
                 const Padding(
                   padding: EdgeInsets.only(bottom: 8),
                   child: Text(
@@ -677,12 +901,14 @@ class _GroupRidePageState extends State<GroupRidePage> {
                 child: FilledButton.icon(
                   onPressed: canJoin
                       ? () {
+                          setState(() => _viewingActiveRide = true);
                           rs.joinRide(
                             code: _codeCtrl.text,
                             memberName: _nameCtrl.text,
-                            currentPos: widget.currentPos!,
+                            currentPos: selectedSource,
                             source: selectedSource,
                             destination: selectedSource,
+                            useCustomLocation: !_joinUseCurrentLoc,
                           );
                         }
                       : null,
@@ -713,6 +939,13 @@ class _GroupRidePageState extends State<GroupRidePage> {
         _card(
           child: Row(
             children: [
+              IconButton(
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => setState(() {
+                  _viewingActiveRide = false;
+                  _mode = _LobbyMode.landing;
+                }),
+              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -727,15 +960,21 @@ class _GroupRidePageState extends State<GroupRidePage> {
                     const SizedBox(height: 4),
                     Row(
                       children: [
-                        Text(
-                          'Code: ${ride.code}',
-                          style: const TextStyle(
-                            color: _kAccent,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.5,
+                        Flexible(
+                          child: Text(
+                            'Code: ${ride.code}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _kAccent,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.5,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 4),
                         IconButton(
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
                           icon: const Icon(Icons.copy, size: 16),
                           onPressed: () {
                             Clipboard.setData(ClipboardData(text: ride.code));
@@ -750,7 +989,34 @@ class _GroupRidePageState extends State<GroupRidePage> {
                 ),
               ),
               TextButton.icon(
-                onPressed: rs.leaveRide,
+                onPressed: () async {
+                  final isLeader = rs.currentMemberId == ride.leaderId;
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: Text(isLeader ? 'End Ride?' : 'Leave Ride?'),
+                      content: Text(
+                        isLeader
+                            ? 'You are the leader. Leaving will end this ride for everyone.'
+                            : 'Are you sure you want to leave this ride?',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx).pop(false),
+                          child: const Text('Cancel'),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop(true),
+                          style: FilledButton.styleFrom(backgroundColor: _kSos),
+                          child: Text(isLeader ? 'End Ride' : 'Leave'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed == true) {
+                    await rs.leaveRide();
+                  }
+                },
                 icon: const Icon(Icons.logout, color: _kSos),
                 label: const Text('Leave', style: TextStyle(color: _kSos)),
               ),
@@ -798,15 +1064,7 @@ class _GroupRidePageState extends State<GroupRidePage> {
                   userAgentPackageName: 'com.example.smartkavach',
                 ),
                 PolylineLayer(
-                  polylines: [
-                    for (var i = 0; i < members.length; i++)
-                      if (_routeCache[_routeKey(members[i])] != null)
-                        Polyline(
-                          points: _routeCache[_routeKey(members[i])]!.points,
-                          strokeWidth: 4.0,
-                          color: _kRouteColors[i % _kRouteColors.length],
-                        ),
-                  ],
+                  polylines: _buildMergedPolylines(members, ride.leaderId),
                 ),
                 MarkerLayer(
                   markers: [

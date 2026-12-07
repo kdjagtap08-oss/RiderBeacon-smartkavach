@@ -15,6 +15,7 @@ class RideService extends ChangeNotifier {
   Ride? activeRide;
   String? currentMemberId;
   RiderStatus currentStatus = RiderStatus.riding;
+  bool useCustomLocation = false;
   bool loading = false;
   String? error;
 
@@ -74,6 +75,7 @@ class RideService extends ChangeNotifier {
 
       currentMemberId = memberId;
       currentStatus = RiderStatus.riding;
+      useCustomLocation = false;
       activeRide = Ride(
         code: code,
         name: rideName.trim(),
@@ -100,6 +102,7 @@ class RideService extends ChangeNotifier {
     required LatLng source,
     required LatLng destination,
     String? destName,
+    bool useCustomLocation = false,
   }) async {
     final normalized = code.trim().toUpperCase();
     if (normalized.length != 6) {
@@ -125,6 +128,11 @@ class RideService extends ChangeNotifier {
       final data = snap.value as Map<dynamic, dynamic>;
       final rideName = (data['name'] as String?) ?? 'Group Ride';
       final leaderId = (data['leaderId'] as String?) ?? '';
+      final existingMembers = _parseMembers(data['members']);
+      final leader = existingMembers[leaderId];
+
+      final effectiveDest = leader != null ? leader.destination : destination;
+      final effectiveDestName = destName ?? leader?.destName;
 
       final memberId = _generateMemberId();
       final member = RideMember(
@@ -135,17 +143,18 @@ class RideService extends ChangeNotifier {
         lng: currentPos.longitude,
         sourceLat: source.latitude,
         sourceLng: source.longitude,
-        destLat: destination.latitude,
-        destLng: destination.longitude,
+        destLat: effectiveDest.latitude,
+        destLng: effectiveDest.longitude,
         status: RiderStatus.riding,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
-        destName: destName,
+        destName: effectiveDestName,
       );
 
       await ref.child('members/$memberId').set(member.toMap());
 
       currentMemberId = memberId;
       currentStatus = RiderStatus.riding;
+      this.useCustomLocation = useCustomLocation;
       activeRide = Ride(
         code: normalized,
         name: rideName,
@@ -203,6 +212,7 @@ class RideService extends ChangeNotifier {
 
   /// Throttled GPS update to Firebase (at most once every 2 seconds).
   Future<void> updateLocation(LatLng pos) async {
+    if (useCustomLocation) return;
     final ride = activeRide;
     final id = currentMemberId;
     if (ride == null || id == null) return;
@@ -245,6 +255,7 @@ class RideService extends ChangeNotifier {
     activeRide = null;
     currentMemberId = null;
     currentStatus = RiderStatus.riding;
+    useCustomLocation = false;
     notifyListeners();
 
     if (ride != null && id != null) {

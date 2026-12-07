@@ -10,9 +10,16 @@ const _kAccent = Color(0xFFFF6B2C);
 const _kSos = Color(0xFFE5323B);
 
 class DestinationPickerPage extends StatefulWidget {
-  const DestinationPickerPage({super.key, required this.initialCenter});
+  const DestinationPickerPage({
+    super.key,
+    required this.initialCenter,
+    this.title = 'Choose Destination',
+    this.confirmLabel = 'Confirm destination',
+  });
 
   final LatLng initialCenter;
+  final String title;
+  final String confirmLabel;
 
   @override
   State<DestinationPickerPage> createState() => _DestinationPickerPageState();
@@ -104,7 +111,7 @@ class _DestinationPickerPageState extends State<DestinationPickerPage> {
       backgroundColor: _kBg,
       appBar: AppBar(
         backgroundColor: _kCard,
-        title: const Text('Choose Destination'),
+        title: Text(widget.title),
       ),
       body: Column(
         children: [
@@ -234,7 +241,7 @@ class _DestinationPickerPageState extends State<DestinationPickerPage> {
                               label: _pinLabel ?? 'Selected destination',
                             ),
                           ),
-                  child: const Text('Confirm destination'),
+                  child: Text(widget.confirmLabel),
                 ),
               ],
             ),
