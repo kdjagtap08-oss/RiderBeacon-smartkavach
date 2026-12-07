@@ -121,5 +121,36 @@ void main() {
       expect(outcome.dialerFallbackOpened, isTrue);
       expect(dialerNumber, equals('+919876543210'));
     });
+
+    test('dials 112 when no personal contacts exist and includeEmergencyNumber is enabled',
+        () async {
+      String? calledNumber;
+      var smsRequested = false;
+
+      final outcome = await SosService.dispatch(
+        numbers: const [],
+        includeEmergencyNumber: true,
+        lastKnownPos: const LatLng(19.0760, 72.8777),
+        requestSmsPermission: () async {
+          smsRequested = true;
+          return true;
+        },
+        directCall: (number) async {
+          calledNumber = number;
+          return true;
+        },
+        dialerFallback: (_) async => false,
+      );
+
+      expect(smsRequested, isFalse);
+      expect(outcome.directCallSucceeded, isTrue);
+      expect(calledNumber, equals('112'));
+    });
+
+    test('audible alarm helpers execute safely without platform handler in unit tests',
+        () async {
+      await SosService.playAlarmBeep();
+      await SosService.playPeerEmergencyAlert();
+    });
   });
 }

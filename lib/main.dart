@@ -565,6 +565,7 @@ class _ShellState extends State<Shell> {
           m.status == ride_model.RiderStatus.emergency &&
           prev != ride_model.RiderStatus.emergency &&
           mounted) {
+        SosService.playPeerEmergencyAlert();
         showDialog(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -775,9 +776,21 @@ Future<void> sendSosAlert({
     numbers: contacts.numbers,
     lastKnownPos: tracker.pos,
     isAutoCrashTrigger: isAutoCrashTrigger,
+    includeEmergencyNumber: contacts.includeEmergency112,
     onSosTriggered: onSosTriggered,
   );
-  msg.showSnackBar(SnackBar(content: Text(outcome.statusMessage)));
+  msg.showSnackBar(
+    SnackBar(
+      content: Text(outcome.statusMessage),
+      action: contacts.includeEmergency112 && contacts.numbers.isNotEmpty
+          ? SnackBarAction(
+              label: 'Dial 112',
+              textColor: kSos,
+              onPressed: () => SosService.openDialer('112'),
+            )
+          : null,
+    ),
+  );
 }
 
 // ───────────────────────── Ride tab ─────────────────────────
@@ -2274,17 +2287,27 @@ class HelmetPage extends StatelessWidget {
 /// Emergency numbers, saved on the phone.
 class Contacts extends ChangeNotifier {
   static const _key = 'sos_numbers';
+  static const _emergency112Key = 'sos_include_112';
   List<String> numbers = [];
+  bool includeEmergency112 = false;
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     numbers = p.getStringList(_key) ?? [];
+    includeEmergency112 = p.getBool(_emergency112Key) ?? false;
     notifyListeners();
   }
 
   Future<void> _save() async {
     final p = await SharedPreferences.getInstance();
     await p.setStringList(_key, numbers);
+    notifyListeners();
+  }
+
+  Future<void> setIncludeEmergency112(bool value) async {
+    includeEmergency112 = value;
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(_emergency112Key, value);
     notifyListeners();
   }
 
@@ -2344,6 +2367,29 @@ class _SosSettingsPageState extends State<SosSettingsPage> {
                 child: Text(
                     'When you hold the SOS button, the app texts your live location to all contacts and calls the first one. Add up to 3 numbers.',
                     style: TextStyle(color: Colors.white70)),
+              ),
+              const SizedBox(height: 12),
+              Panel(
+                pad: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: widget.contacts.includeEmergency112,
+                    activeThumbColor: kSos,
+                    onChanged: (v) =>
+                        widget.contacts.setIncludeEmergency112(v),
+                    title: const Text(
+                      'Include Emergency Services (112)',
+                      style:
+                          TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Keep OFF during demos so real police/ambulance are not dialed',
+                      style: TextStyle(fontSize: 12, color: Colors.white54),
+                    ),
+                  ),
+                ),
               ),
               const SizedBox(height: 16),
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

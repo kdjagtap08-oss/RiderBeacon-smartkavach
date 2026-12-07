@@ -33,11 +33,35 @@ class SosDispatchOutcome {
 /// and if direct call permission is denied/unavailable, SMS still runs and a
 /// `tel:` dialer fallback is attempted.
 class SosService {
+  static const _alarmChannel = MethodChannel('smartkavach/alarm');
+
+  /// Plays a loud countdown alarm beep over the phone speaker / connected audio.
+  static Future<void> playAlarmBeep() async {
+    try {
+      HapticFeedback.heavyImpact();
+    } catch (_) {}
+    try {
+      await _alarmChannel.invokeMethod('playSirenBeep');
+    } catch (_) {}
+  }
+
+  /// Plays a distinct urgent double-beep when a fellow ridemate crashes.
+  static Future<void> playPeerEmergencyAlert() async {
+    try {
+      HapticFeedback.heavyImpact();
+    } catch (_) {}
+    try {
+      await _alarmChannel.invokeMethod('playPeerAlert');
+    } catch (_) {}
+  }
+
   static Future<SosDispatchOutcome> dispatch({
     required List<String> numbers,
     LatLng? lastKnownPos,
     bool isAutoCrashTrigger = false,
     String? customMessage,
+    bool includeEmergencyNumber = false,
+    String emergencyNumber = '112',
     SmsPermissionRequester? requestSmsPermission,
     SmsSender? sendSms,
     DirectCaller? directCall,
@@ -51,7 +75,7 @@ class SosService {
 
     onSosTriggered?.call();
 
-    if (numbers.isEmpty) {
+    if (numbers.isEmpty && !includeEmergencyNumber) {
       return const SosDispatchOutcome(
         smsPermissionGranted: false,
         smsSentCount: 0,
@@ -78,25 +102,29 @@ class SosService {
     // 2) SMS dispatch (isolated try/catch so failure never blocks calling)
     var smsGranted = false;
     var smsSentCount = 0;
-    try {
-      smsGranted = await (requestSmsPermission?.call() ?? _defaultRequestSms());
-      if (smsGranted) {
-        final sender = sendSms ?? _defaultSendSms;
-        for (final n in numbers) {
-          try {
-            await sender(n, text);
-            smsSentCount++;
-          } catch (_) {}
+    if (numbers.isNotEmpty) {
+      try {
+        smsGranted =
+            await (requestSmsPermission?.call() ?? _defaultRequestSms());
+        if (smsGranted) {
+          final sender = sendSms ?? _defaultSendSms;
+          for (final n in numbers) {
+            try {
+              await sender(n, text);
+              smsSentCount++;
+            } catch (_) {}
+          }
         }
+      } catch (_) {
+        smsGranted = false;
       }
-    } catch (_) {
-      smsGranted = false;
     }
 
     // 3) Direct phone call (isolated try/catch + tel: dialer fallback)
     var directCallSucceeded = false;
     var dialerOpened = false;
-    final primaryNumber = numbers.first;
+    final primaryNumber =
+        numbers.isNotEmpty ? numbers.first : emergencyNumber;
     try {
       directCallSucceeded =
           await (directCall?.call(primaryNumber) ?? _defaultDirectCall(primaryNumber));

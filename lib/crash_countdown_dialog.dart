@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'sos_service.dart';
 
 const kSosRed = Color(0xFFE5323B);
 const kSafeGreen = Color(0xFF3DDC97);
@@ -57,9 +57,7 @@ class _CrashCountdownDialogState extends State<CrashCountdownDialog>
   }
 
   void _triggerHaptic() {
-    try {
-      HapticFeedback.heavyImpact();
-    } catch (_) {}
+    SosService.playAlarmBeep();
   }
 
   @override
